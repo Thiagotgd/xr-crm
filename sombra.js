@@ -36,6 +36,7 @@ const REGRAS = {
 const BRIDGE_URL = process.env.CLAUDE_BRIDGE_URL || 'http://172.18.0.1:18802/texto';
 const ATHENA_MARCA = 'Assistente virtual Athena';
 const SAUDACAO_MARCA = 'agradece seu contato';
+const AUSENCIA_MARCA = 'O nosso horário de funcionamento é de Segunda'; // mensagem de ausência automática do WhatsApp (fora do horário), não é a recepção
 const INTERNOS = ['553182043117', '553183283626', '553183746380', '553184505939'];
 
 const ACOES = ['responder', 'enviar_orcamento_pdf', 'consultar_agenda', 'consultar_plano', 'ver_anexo', 'consultar_laudo', 'passar_para_humano', 'nao_responder'];
@@ -95,7 +96,7 @@ function textoComLeitura(db, m) {
   return textoMsg(m);
 }
 const quem = m => m.direcao === 'in' ? 'CLIENTE' : String(m.texto || '').includes(ATHENA_MARCA) ? 'ATHENA' : 'RECEPÇÃO';
-const ehAuto = m => m.direcao === 'out' && String(m.texto || '').includes(SAUDACAO_MARCA);
+const ehAuto = m => m.direcao === 'out' && (String(m.texto || '').includes(SAUDACAO_MARCA) || String(m.texto || '').includes(AUSENCIA_MARCA));
 const ehAthena = m => m.direcao === 'out' && String(m.texto || '').includes(ATHENA_MARCA);
 const limpaAthena = t => String(t).replace(/🐾\s*_?Assistente virtual Athena_?\s*🐾\s*/g, '').trim();
 
