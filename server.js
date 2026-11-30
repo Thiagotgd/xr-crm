@@ -13,6 +13,7 @@ const metricas = require('./metricas');
 const origem = require('./origem');
 const retomada = require('./retomada');
 const sombra = require('./sombra');
+const propostas = require('./sombra-propostas'); // agrupamento automático de segunda (correções da base, aprovadas pelo Thiago no Telegram)
 const leitor = require('./leitor');
 const conexao = require('./conexao');
 const lid = require('./lid');
@@ -180,6 +181,7 @@ try { db.exec("ALTER TABLE contatos ADD COLUMN ultima_resposta_cliente_at TEXT D
 followup.initFollowup(db);
 origem.init(db);
 try { sombra.init(db); } catch (e) { console.error('[SOMBRA] init:', e.message); }
+try { propostas.init(db); } catch (e) { console.error('[PROPOSTAS] init:', e.message); }
 try { leitor.init(db); } catch (e) { console.error('[LEITOR] init:', e.message); }
 
 // Migrate etapas: remove aguardando_exame, confirmado; rename agendamento→agendado; add diversos
@@ -2638,6 +2640,19 @@ async function handleRequest(req, res) {
     const dias = Number(urlObj.searchParams.get('dias')) || 30;
     try { return sendJSON(res, 200, origem.resumo(db, dias, followup.ATHENA_MARCA)); }
     catch (e) { console.error('[ORIGEM] erro:', e.message); return sendJSON(res, 500, { error: e.message }); }
+  }
+
+  // ─── API: Modo sombra — correções propostas de segunda (clique do Thiago no Telegram, via xr-radar) ──
+  if (method === 'POST' && pathname === '/api/sombra/proposta') {
+    const k = propostas.chave();
+    if (!k || req.headers['x-sombra-token'] !== k) return sendJSON(res, 403, { ok: false, erro: 'sem chave' });
+    const body = await parseBody(req);
+    try { return sendJSON(res, 200, propostas.decidir(db, body.id, body.acao, body.por)); }
+    catch (e) { console.error('[PROPOSTAS] decidir:', e.message); return sendJSON(res, 500, { ok: false, erro: e.message }); }
+  }
+  if (method === 'GET' && pathname === '/api/sombra/propostas') {
+    try { return sendJSON(res, 200, propostas.listar(db, Number(urlObj.searchParams.get('n')) || 30)); }
+    catch (e) { return sendJSON(res, 500, { error: e.message }); }
   }
 
   // ─── API: Modo sombra — placar do agente em teste (somente leitura) ────────
