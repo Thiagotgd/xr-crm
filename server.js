@@ -2650,6 +2650,16 @@ async function handleRequest(req, res) {
     try { return sendJSON(res, 200, propostas.decidir(db, body.id, body.acao, body.por)); }
     catch (e) { console.error('[PROPOSTAS] decidir:', e.message); return sendJSON(res, 500, { ok: false, erro: e.message }); }
   }
+  // Resposta em texto do Thiago às perguntas pendentes (o xr-radar repassa). Responde na hora e processa em segundo plano (chama a IA).
+  if (method === 'POST' && pathname === '/api/sombra/resposta') {
+    const k = propostas.chave();
+    if (!k || req.headers['x-sombra-token'] !== k) return sendJSON(res, 403, { ok: false, erro: 'sem chave' });
+    const body = await parseBody(req);
+    const pend = propostas.perguntasPendentes(db);
+    if (!pend.length || !String(body.texto || '').trim()) return sendJSON(res, 200, { ok: false, nada: true });
+    propostas.responder(db, String(body.texto), body.por).catch(e => console.error('[PROPOSTAS] responder:', e.message));
+    return sendJSON(res, 200, { ok: true, recebido: true, perguntas: pend.length, teste: pend.every(q => q.teste) });
+  }
   if (method === 'GET' && pathname === '/api/sombra/propostas') {
     try { return sendJSON(res, 200, propostas.listar(db, Number(urlObj.searchParams.get('n')) || 30)); }
     catch (e) { return sendJSON(res, 500, { error: e.message }); }

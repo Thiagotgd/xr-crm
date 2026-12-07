@@ -49,6 +49,21 @@ function init(db) {
     tg_chat INTEGER, tg_msg INTEGER,
     created_at TEXT DEFAULT (datetime('now','localtime'))
   )`);
+  try { db.exec("ALTER TABLE sombra_propostas ADD COLUMN origem TEXT DEFAULT 'semana'"); } catch {} // semana | resposta
+  // Perguntas que só o Thiago responde: ficam pendentes até ele responder no próprio chat do bot.
+  db.exec(`CREATE TABLE IF NOT EXISTS sombra_perguntas (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    lote TEXT, numero INTEGER, texto TEXT,
+    status TEXT DEFAULT 'pendente',       -- pendente | respondida | descartada
+    resposta TEXT, entendido TEXT, respondido_em TEXT, proposta_id INTEGER,
+    teste INTEGER DEFAULT 0,
+    tg_chat INTEGER, tg_msg INTEGER,
+    created_at TEXT DEFAULT (datetime('now','localtime'))
+  )`);
+}
+
+function perguntasPendentes(db) {
+  return db.prepare("SELECT * FROM sombra_perguntas WHERE status = 'pendente' ORDER BY id").all();
 }
 
 // ─── Chave compartilhada com o xr-radar (quem recebe o clique) ─────────────────
@@ -176,8 +191,105 @@ async function enviar(db, out) {
         { text: '✅ Aprovar', callback_data: `sp|${p.id}|a` }, { text: '❌ Recusar', callback_data: `sp|${p.id}|r` }]] } });
       upd.run(chat, m.message_id, p.id);
     }
-    if (out.perguntas.length) await tg(token, 'sendMessage', { chat_id: chat, text: `❓ Só você responde (não viram regra sozinhas):\n` + out.perguntas.map((q, i) => `${i + 1}. ${q}`).join('\n') + `\n\nResponda aqui ou no Claude quando puder.` });
+    if (out.perguntas.length) await enviarPerguntas(db, token, chat, out.perguntas, { lote: out.desde, teste: 0 });
   }
+}
+const TEXTO_PERGUNTAS = `❓ Só você responde (não viram regra sozinhas):\n`;
+const RODAPE_PERGUNTAS = `\n\nResponda aqui mesmo, pelo número (ex.: "1 sim, 2 não, 3 só com pedido"). Eu transformo em regra da base, te mostro como entrou e deixo um botão Desfazer em cada uma.`;
+async function enviarPerguntas(db, token, chat, perguntas, { lote, teste }) {
+  // descarta pendentes antigas do mesmo tipo: só o lote mais novo fica aberto
+  db.prepare("UPDATE sombra_perguntas SET status = 'descartada' WHERE status = 'pendente' AND teste = ?").run(teste ? 1 : 0);
+  const m = await tg(token, 'sendMessage', { chat_id: chat, text: (teste ? '🧪 TESTE · ' : '') + TEXTO_PERGUNTAS + perguntas.map((q, i) => `${i + 1}. ${q}`).join('\n') + RODAPE_PERGUNTAS });
+  const ins = db.prepare('INSERT INTO sombra_perguntas (lote, numero, texto, teste, tg_chat, tg_msg) VALUES (?,?,?,?,?,?)');
+  perguntas.forEach((q, i) => ins.run(lote, i + 1, q, teste ? 1 : 0, chat, m.message_id));
+}
+
+// ─── Resposta do Thiago às perguntas (texto livre no chat do bot) ──────────────
+const SYSTEM_RESPOSTAS = `Você transforma respostas curtas da direção de uma clínica veterinária (XR Diagnóstico Veterinário) em linhas da BASE DE CONHECIMENTO que um agente de IA usa para redigir respostas de WhatsApp em modo de teste. A direção recebeu PERGUNTAS numeradas e respondeu num texto livre e curto (ex.: "1 sim, 2 não, 3 só com pedido e fala que vamos entrar em contato").
+
+Para CADA pergunta devolva um item com:
+- "n": o número da pergunta.
+- "decisao": "regra" (a resposta define ou muda uma regra da base), "sem_regra" (respondeu, mas não muda a base: "depois", "tanto faz", já está na base) ou "nao_respondida" (o texto não fala dela).
+- "entendido": como você entendeu a resposta, em até 120 caracteres.
+- Para "regra": "secao" (EXATAMENTE um dos títulos de seção da base), "texto" (UMA linha nova para a base, começando com "- ", no estilo das linhas existentes, clara e completa, terminando com "(Thiago, DATA)" onde DATA é a data informada) e "substitui" (se a resposta muda uma regra que já existe na base, copie a linha existente EXATAMENTE; senão "").
+
+Regras:
+- "sim" = vale o que a pergunta propunha; "não" = o contrário, quando isso faz sentido como regra; na dúvida, "sem_regra".
+- Não invente nada além do que a resposta diz. Não mude valores nem prazos que a resposta não cite. Se a resposta mandar dizer algo ao cliente (ex.: "fala que vamos entrar em contato"), ponha esse texto na regra.
+- Uma regra que contraria uma linha marcada com "(Thiago, dd/mm/aaaa)" só entra com "substitui" apontando essa linha (a direção está mudando a própria decisão).
+- Nunca escreva nome de pessoa, de animal, telefone ou e-mail.
+- Se o texto NÃO responde às perguntas (é conversa, comando, outro assunto), devolva {"nao_e_resposta": true}.
+
+Saída: APENAS um objeto JSON, sem texto antes ou depois:
+{"itens":[{"n":1,"decisao":"regra","entendido":"","secao":"","texto":"- ...","substitui":""}]}`;
+
+function promptRespostas(baseTexto, perguntas, resposta) {
+  return `=== SEÇÕES DA BASE (use exatamente um destes títulos em "secao") ===\n${secoes(baseTexto).map(s => '- ' + s).join('\n')}\n\n` +
+    `=== BASE DE CONHECIMENTO ATUAL ===\n${baseTexto}\n\n=== DATA ===\n${hojeBR()}\n\n` +
+    `=== PERGUNTAS ===\n${perguntas.map(q => `${q.numero}. ${q.texto}`).join('\n')}\n\n=== RESPOSTA DA DIREÇÃO ===\n${corta(resposta, 1500)}\n\nDevolva o JSON.`;
+}
+
+async function responder(db, texto, por, opts = {}) {
+  const pend = perguntasPendentes(db);
+  if (!pend.length) return { ok: false, nada: true };
+  const teste = pend.every(q => q.teste);
+  const chamar = opts.chamar || chamarPonte;
+  const enviarFn = opts.enviarFn || (async (body) => { const { token } = telegram(); return tg(token, 'sendMessage', body); });
+  const chat = pend[0].tg_chat;
+  const baseTexto = fs.readFileSync(opts.arquivo || BASE_MD, 'utf8');
+  const r = await chamar(promptRespostas(baseTexto, pend, texto), SYSTEM_RESPOSTAS, sombra.REGRAS.modeloJuiz);
+  const j = sombra.lerJson(r.texto);
+  if (!j) throw new Error('IA não devolveu JSON: ' + corta(r.texto, 200));
+  if (j.nao_e_resposta || !Array.isArray(j.itens)) {
+    await enviarFn({ chat_id: chat, text: `Não entendi isso como resposta às ${pend.length} pergunta${pend.length === 1 ? '' : 's'} pendente${pend.length === 1 ? '' : 's'}. Responda pelo número, ex.: "1 sim, 2 não".` });
+    return { ok: true, nao_e_resposta: true };
+  }
+  const titulosSecoes = secoes(baseTexto);
+  const agora = sql(new Date());
+  const out = { ok: true, teste, regras: [], sem_regra: [], nao_respondidas: [], erros: [] };
+  const insP = db.prepare(`INSERT INTO sombra_propostas (semana_ini, semana_fim, titulo, motivo, casos, certeza, secao, texto, substitui, status, decidido_em, decidido_por, aplicado_como, teste, origem) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,'resposta')`);
+  const updQ = db.prepare("UPDATE sombra_perguntas SET status = 'respondida', resposta = ?, entendido = ?, respondido_em = ?, proposta_id = ? WHERE id = ?");
+  for (const q of pend) {
+    const it = j.itens.find(x => Number(x.n) === q.numero);
+    if (!it || it.decisao === 'nao_respondida') { out.nao_respondidas.push(q.numero); continue; }
+    const entendido = corta(it.entendido, 120);
+    if (it.decisao !== 'regra') { updQ.run(texto, entendido, agora, null, q.id); out.sem_regra.push({ n: q.numero, entendido }); continue; }
+    const linha = String(it.texto || '').trim();
+    const secao = String(it.secao || '').trim();
+    let substitui = String(it.substitui || '').trim();
+    if (!linha.startsWith('- ') || !titulosSecoes.includes(secao)) { out.erros.push({ n: q.numero, porque: 'linha ou seção inválida' }); continue; }
+    if (substitui && baseTexto.split(substitui).length - 1 !== 1) substitui = '';
+    const p = { titulo: corta(`Pergunta ${q.numero}: ${entendido}`, 60), motivo: corta(`Resposta do Thiago: ${texto}`, 200), casos: 0, certeza: 'alta', secao, texto: linha, substitui, teste: teste ? 1 : 0 };
+    let como = 'teste: base não alterada';
+    p.id = Number(insP.run(agora, agora, p.titulo, p.motivo, 0, 'alta', secao, linha, substitui, 'aprovada', agora, por || 'Thiago', como, p.teste).lastInsertRowid);
+    try { if (!teste) { como = aplicarNaBase(p, opts.arquivo); db.prepare('UPDATE sombra_propostas SET aplicado_como = ? WHERE id = ?').run(como, p.id); } }
+    catch (e) { db.prepare("UPDATE sombra_propostas SET status = 'erro', aplicado_como = ? WHERE id = ?").run('erro: ' + e.message, p.id); out.erros.push({ n: q.numero, porque: e.message }); continue; }
+    if (!teste) { try { fs.appendFileSync(opts.ajustes || AJUSTES_MD, `- ${agora.slice(0, 10)}: ${p.titulo} (resposta do Thiago no Telegram à pergunta do agrupamento, #${p.id}; ${como})\n`); } catch {} }
+    updQ.run(texto, entendido, agora, p.id, q.id);
+    out.regras.push({ n: q.numero, id: p.id, entendido, secao, texto: linha, substitui, como });
+    const m = await enviarFn({ chat_id: chat, text: `${teste ? '🧪 TESTE · ' : ''}✅ Pergunta ${q.numero} — entendi: ${entendido}\n\n${teste ? 'Entraria' : 'Entrou'} na base (seção "${secao}"${substitui ? ', no lugar da linha antiga' : ''}):\n${linha}`,
+      reply_markup: { inline_keyboard: [[{ text: '↩️ Desfazer', callback_data: `sp|${p.id}|d` }]] } });
+    if (m && m.message_id) db.prepare('UPDATE sombra_propostas SET tg_chat = ?, tg_msg = ? WHERE id = ?').run(chat, m.message_id, p.id);
+  }
+  const resumo = [];
+  if (out.sem_regra.length) resumo.push('Anotado, sem regra nova: ' + out.sem_regra.map(x => `${x.n} (${x.entendido})`).join('; '));
+  if (out.nao_respondidas.length) resumo.push('Ainda sem resposta: ' + out.nao_respondidas.join(', ') + '. Pode responder depois, pelo número.');
+  if (out.erros.length) resumo.push('Não consegui aplicar: ' + out.erros.map(x => `${x.n} (${x.porque})`).join('; ') + '. Me diga no Claude.');
+  if (resumo.length) await enviarFn({ chat_id: chat, text: resumo.join('\n') });
+  console.log(`[PROPOSTAS] resposta de ${por}: ${out.regras.length} regra(s), ${out.sem_regra.length} sem regra, ${out.nao_respondidas.length} sem resposta${teste ? ' (teste)' : ''}`);
+  return out;
+}
+
+function desfazerNaBase(p, arquivo = BASE_MD) {
+  let texto = fs.readFileSync(arquivo, 'utf8');
+  const linhas = texto.split('\n');
+  const i = linhas.indexOf(p.texto);
+  if (i < 0) return 'a linha já não estava na base';
+  fs.copyFileSync(arquivo, `${arquivo}.bak-${carimbo()}-desfaz${p.id}`);
+  if (p.substitui && !linhas.includes(p.substitui)) linhas.splice(i, 1, p.substitui);
+  else linhas.splice(i, 1);
+  fs.writeFileSync(arquivo, linhas.join('\n'));
+  return p.substitui ? 'tirou a linha e devolveu a antiga' : 'tirou a linha';
 }
 
 // ─── Aplicar na base ───────────────────────────────────────────────────────────
@@ -208,8 +320,17 @@ function aplicarNaBase(p, arquivo = BASE_MD) {
 function decidir(db, id, acao, por, opts = {}) {
   const p = db.prepare('SELECT * FROM sombra_propostas WHERE id = ?').get(Number(id));
   if (!p) return { ok: false, erro: 'proposta não existe' };
-  if (p.status !== 'pendente') return { ok: true, ja: true, status: p.status, decidido_em: p.decidido_em, teste: !!p.teste };
   const agora = sql(new Date());
+  if (acao === 'desfazer') {
+    if (p.status !== 'aprovada') return { ok: true, ja: true, status: p.status, decidido_em: p.decidido_em, teste: !!p.teste };
+    let como = 'teste: base não alterada';
+    try { if (!p.teste) como = desfazerNaBase(p, opts.arquivo); } catch (e) { return { ok: false, erro: e.message }; }
+    db.prepare("UPDATE sombra_propostas SET status = 'desfeita', decidido_em = ?, decidido_por = ?, aplicado_como = ? WHERE id = ?").run(agora, por || '', como, p.id);
+    if (!p.teste) { try { fs.appendFileSync(opts.ajustes || AJUSTES_MD, `- ${agora.slice(0, 10)}: DESFEITA #${p.id} (${p.titulo}) por ${por || 'Thiago'} no Telegram; ${como}\n`); } catch {} }
+    console.log(`[PROPOSTAS] #${p.id} desfeita por ${por}: ${como}`);
+    return { ok: true, status: 'desfeita', como, teste: !!p.teste };
+  }
+  if (p.status !== 'pendente') return { ok: true, ja: true, status: p.status, decidido_em: p.decidido_em, teste: !!p.teste };
   if (acao === 'recusar') {
     db.prepare("UPDATE sombra_propostas SET status = 'recusada', decidido_em = ?, decidido_por = ? WHERE id = ?").run(agora, por || '', p.id);
     return { ok: true, status: 'recusada', teste: !!p.teste };
@@ -257,7 +378,8 @@ async function chamarPonte(prompt, system, model) {
   } finally { clearTimeout(timer); }
 }
 
-module.exports = { init, gerar, enviar, decidir, listar, aplicarNaBase, chave, casosDaSemana, promptPropostas, SYSTEM_PROPOSTAS, textoProposta };
+module.exports = { init, gerar, enviar, decidir, listar, aplicarNaBase, desfazerNaBase, chave, casosDaSemana, promptPropostas, SYSTEM_PROPOSTAS, textoProposta,
+  perguntasPendentes, responder, promptRespostas, SYSTEM_RESPOSTAS, enviarPerguntas };
 
 // ─── Linha de comando ──────────────────────────────────────────────────────────
 if (require.main === module) {
@@ -275,6 +397,16 @@ if (require.main === module) {
       for (const p of listar(db)) console.log(`#${p.id} ${p.status.padEnd(9)} ${p.teste ? '[teste] ' : ''}${p.titulo} · ${p.secao} · ${p.casos} casos · ${p.certeza}${p.decidido_em ? ' · ' + p.decidido_em + ' ' + (p.decidido_por || '') + ' · ' + (p.aplicado_como || '') : ''}`);
     } else if (cmd === 'decidir') {
       console.log(decidir(db, arg[1], arg[2], 'linha de comando'));
+    } else if (cmd === 'perguntas') {
+      for (const q of db.prepare('SELECT * FROM sombra_perguntas ORDER BY id DESC LIMIT 20').all()) console.log(`#${q.id} ${q.status.padEnd(10)} ${q.teste ? '[teste] ' : ''}${q.numero}. ${q.texto}${q.resposta ? ' → ' + corta(q.resposta, 80) + ' (' + (q.entendido || '') + ')' : ''}`);
+    } else if (cmd === 'responder') {
+      console.log(JSON.stringify(await responder(db, arg.slice(1).join(' '), 'linha de comando', { chamar: chamarPonte }), null, 1));
+    } else if (cmd === 'teste-perguntas') {
+      const { token, chats } = telegram();
+      for (const chat of chats) await enviarPerguntas(db, token, chat, [
+        'TESTE: podemos dizer ao cliente que o estacionamento é gratuito?',
+        'TESTE: o agente pode informar que aceitamos pagamento por Pix?'], { lote: 'teste ' + sql(new Date()), teste: 1 });
+      console.log('perguntas de teste enviadas (responda no chat do bot; nada entra na base)');
     } else if (cmd === 'teste-telegram') {
       const ins = db.prepare(`INSERT INTO sombra_propostas (semana_ini, semana_fim, titulo, motivo, casos, certeza, secao, texto, substitui, teste) VALUES (?,?,?,?,?,?,?,?,?,1)`);
       const id = Number(ins.run(sql(new Date()), sql(new Date()), 'Teste dos botões (nada entra na base)', 'Só para conferir o caminho Telegram → Radar → CRM. Aprovar ou recusar aqui não muda nada.', 0, 'alta', 'Outro', '- (linha de teste, não é aplicada)', '').lastInsertRowid);
@@ -289,7 +421,7 @@ if (require.main === module) {
       }
       console.log('teste enviado, proposta #' + id);
     } else {
-      console.log('uso: gerar [--dias 7] [--dry-run] [--sem-enviar] | listar | decidir <id> aprovar|recusar | teste-telegram');
+      console.log('uso: gerar [--dias 7] [--dry-run] [--sem-enviar] | listar | decidir <id> aprovar|recusar|desfazer | perguntas | responder <texto> | teste-telegram | teste-perguntas');
     }
   })().catch(e => { console.error('ERRO', e.message); process.exit(1); });
 }
