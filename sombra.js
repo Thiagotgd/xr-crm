@@ -173,6 +173,7 @@ Regras:
 - Ação enviar_orcamento_pdf: a "mensagem" é a mensagem COMPLETA que a recepção manda junto com o PDF, nesta ordem: (1) "Segue o orçamento em PDF"; (2) o bloco padrão dos pré-anestésicos com os valores, exatamente como está em "Como a recepção conduz" (versão com o combo se o animal tiver 8 anos ou mais; se a idade não estiver na conversa, use a versão simples e pergunte a idade); (3) "Gostaria de agendar? Qual dia seria melhor para você?". Pergunte "particular ou plano?" só se ainda não souber. NUNCA escreva só "vou providenciar o orçamento".
 - Ações consultar_agenda e passar_para_humano: PROIBIDO responder só "vou verificar e te retorno". Antes de falar de data, peça na mesma mensagem o que ainda falta, na ordem da recepção: foto do pedido, plano ou particular, se os exames pré-anestésicos seriam feitos aqui e a validade dos resultados já enviados (confira a data). Termine com "Qual dia seria melhor para você?" em vez de "já te retorno".
 - Se a mensagem não pede resposta, use nao_responder.
+- Quando houver EXEMPLOS de conversas parecidas, imite o jeito da recepção neles (ordem das perguntas, frases, tamanho, tom). Valores, datas, horários e condições de pagamento vêm SÓ da BASE e da TABELA de hoje, nunca dos exemplos; se um exemplo contrariar a BASE, a BASE vence.
 
 Ações possíveis: responder | enviar_orcamento_pdf | consultar_agenda | consultar_plano | ver_anexo | consultar_laudo | passar_para_humano | nao_responder
 
@@ -212,8 +213,15 @@ function promptRascunho(db, turno) {
   const c = db.prepare("SELECT nome, pet_nome, etapa, orcamento_modalidade FROM contatos WHERE id = ?").get(turno.contato_id) || {};
   const d = dt(turno.quando) || new Date();
   const agora = `${DIAS[d.getDay()]}, ${p2(d.getDate())}/${p2(d.getMonth() + 1)}/${d.getFullYear()} às ${p2(d.getHours())}:${p2(d.getMinutes())}`;
+  let exemplos = '';
+  if (process.env.SOMBRA_INDICE !== '0') {
+    try {
+      const ant = db.prepare("SELECT texto FROM mensagens WHERE contato_id = ? AND direcao = 'in' AND tipo = 'text' AND id < ? ORDER BY id DESC LIMIT 1").get(turno.contato_id, turno.in_ini);
+      exemplos = require('./indice').exemplosParaPrompt(turno.cliente + ' ' + String((ant && ant.texto) || '').slice(0, 300), { excluirContato: turno.contato_id, agora: turno.quando });
+    } catch (e) { exemplos = ''; }
+  }
   return `=== BASE DE CONHECIMENTO ===\n${b.texto}\n\n=== TABELA DE VALORES (particular; a mesma do gerador de orçamentos; como ler: seção Valores da base) ===\n${b.tabela || '(indisponível)'}\n\n` +
-    `=== AGORA ===\n${agora}\n\n=== CONTATO ===\nNome no WhatsApp: ${c.nome || '(sem nome)'}\nPet: ${c.pet_nome || '(não informado)'}\n` +
+    (exemplos ? exemplos + '\n\n' : '') + `=== AGORA ===\n${agora}\n\n=== CONTATO ===\nNome no WhatsApp: ${c.nome || '(sem nome)'}\nPet: ${c.pet_nome || '(não informado)'}\n` +
     `Etapa no CRM: ${c.etapa || '?'}${c.orcamento_modalidade ? ' · orçamento de ' + c.orcamento_modalidade : ''}\n\n` +
     `=== CONVERSA (mais antiga em cima) ===\n${historico(db, turno)}\n\n` +
     `Escreva o JSON com a sua resposta ao que o CLIENTE disse por último.`;
@@ -309,6 +317,11 @@ async function rodada(db, opts = {}) {
     }
   } catch (e) { console.error('[SOMBRA] rodada:', e.message); }
   finally { rodando = false; }
+  // o índice de conversas parecidas aprende sozinho: turnos novos que a recepção respondeu entram agora
+  if (!opts.chamar && process.env.SOMBRA_INDICE !== '0') {
+    try { const r = require('./indice').abastecer(db, { agora }); if (r.novos) console.log(`[SOMBRA] índice: +${r.novos} turnos (total ${r.total})`); }
+    catch (e) { console.error('[SOMBRA] índice:', e.message); }
+  }
   return { feitos: feitos.length, linhas: feitos };
 }
 

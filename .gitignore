@@ -5,3 +5,5 @@ crm.db-wal
 media/
 secrets/
 lid-mapa.json
+sombra-indice.json
+sombra-indice.json.tmp
