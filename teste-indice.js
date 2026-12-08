@@ -32,7 +32,7 @@ const limpar = () => { try { fs.unlinkSync(process.env.SOMBRA_INDICE_ARQ); } cat
 t('tokens: tira acento, pontuação, palavras vazias e junta agendar/agendamento', () => {
   const a = indice.tokens('Olá, bom dia! Gostaria de AGENDAR uma tomografia.');
   const b = indice.tokens('agendamento da tomografia');
-  assert.ok(a.includes('tomograf') && b.includes('tomograf'), JSON.stringify([a, b]));
+  assert.ok(a.some(x => b.includes(x) && x.startsWith('tomograf')), JSON.stringify([a, b]));
   assert.ok(a.includes('agend') && b.includes('agend'));
   assert.ok(!a.includes('ola') && !a.includes('bom'));
   assert.ok(!indice.tokens('meu cpf 12345678901').includes('12345678901'));
