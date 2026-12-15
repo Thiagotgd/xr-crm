@@ -2313,6 +2313,14 @@ async function deleteTag(id) {
 
 // ─── Mensagens Rápidas ──────────────────────────────────────────────────────
 let msgsRapidas = [];
+// 15/12/2026: modelo com {pet} e {tutor} — trocados pelo dado do contato ao entrar no campo. Sem o dado, fica nome do pet p/ preencher.
+function preencherModelo(texto, c) {
+  const pet = c && c.pet_nome ? String(c.pet_nome).trim() : '';
+  const tutor = c && c.nome ? String(c.nome).trim().split(/\s+/)[0] : '';
+  return String(texto || '').replace(/\{pet\}/gi, pet || 'nome do pet').replace(/\{tutor\}/gi, tutor || 'nome do tutor');
+}
+function contatoDoModelo() { return (typeof currentChatContato !== 'undefined' && currentChatContato) || (typeof currentContato !== 'undefined' && currentContato) || null; }
+
 
 async function loadMsgsRapidas() {
   msgsRapidas = await api('GET', '/api/msgs-rapidas');
@@ -2396,7 +2404,7 @@ function showSlashPopup(filter) {
   popup.innerHTML = msgsRapidas.map(m =>
     '<div class="slash-item" data-filter="' + esc(m.titulo.toLowerCase()) + '" onclick="sendQuickMsg(' + m.id + ')">' +
       '<span class="slash-cmd">/' + esc(m.titulo) + '</span>' +
-      '<span class="slash-preview">' + esc(m.texto) + '</span>' +
+      '<span class="slash-preview">' + esc(preencherModelo(m.texto, contatoDoModelo())) + '</span>' +
     '</div>'
   ).join('');
   // Filter
@@ -2420,7 +2428,7 @@ function sendQuickMsg(id) {
   if (!msg || !currentContato) return;
   hideSlashPopup();
   const input = document.getElementById('composeInput');
-  input.value = msg.texto;
+  input.value = preencherModelo(msg.texto, currentContato);
   ajustarAltura(input);
   input.focus();
 }
@@ -3368,7 +3376,7 @@ function showChatSlashPopup(filter) {
   popup.innerHTML = msgsRapidas.map(m =>
     '<div class="slash-item" data-filter="' + esc(m.titulo.toLowerCase()) + '" onclick="sendChatQuickMsg(' + m.id + ')">' +
       '<span class="slash-cmd">/' + esc(m.titulo) + '</span>' +
-      '<span class="slash-preview">' + esc(m.texto) + '</span>' +
+      '<span class="slash-preview">' + esc(preencherModelo(m.texto, contatoDoModelo())) + '</span>' +
     '</div>'
   ).join('') + arquivosProntosNoMenu();
   if (filter) {
@@ -4890,8 +4898,9 @@ function calcularSugestoes(texto) {
   }
   for (const m of msgsRapidas) {
     if (!m.texto || m.texto.length < 25) continue; // ignora cadastros de teste
-    if (normSug(m.texto).startsWith(q)) add(m.texto, 100000, '/' + m.titulo);
-    else if (normSug(m.titulo).startsWith(q.trim())) add(m.texto, 90000, '/' + m.titulo);
+    const tx = preencherModelo(m.texto, contatoDoModelo());
+    if (normSug(tx).startsWith(q)) add(tx, 100000, '/' + m.titulo);
+    else if (normSug(m.titulo).startsWith(q.trim())) add(tx, 90000, '/' + m.titulo);
   }
   for (const f of frasesFrequentes) if (normSug(f.t).startsWith(q)) add(f.t, f.n || 1, '');
   out.sort((a, b) => b.peso - a.peso);
@@ -4951,7 +4960,7 @@ function sendChatQuickMsg(id) {
   if (!msg || !(currentChatContato || chatGrupo)) return;
   hideChatSlashPopup();
   const input = document.getElementById('chatComposeInput');
-  input.value = msg.texto;
+  input.value = preencherModelo(msg.texto, currentChatContato);
   ajustarAltura(input);
   input.focus();
   input.setSelectionRange(input.value.length, input.value.length);
