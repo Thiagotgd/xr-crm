@@ -1635,6 +1635,10 @@ async function handleRequest(req, res) {
       if (payload) rq.write(payload); rq.end();
     });
   }
+  if (method === 'GET' && pathname === '/api/safra/pedidos') {
+    const r = await safraApi('GET', '/api/cfaz/pedidos?busca=' + encodeURIComponent(String(url.searchParams.get('busca') || '').slice(0, 60)));
+    return sendJSON(res, r.status, r.status >= 400 ? { error: r.body.erro || 'Falha na busca' } : r.body);
+  }
   if (method === 'GET' && pathname.match(/^\/api\/safra\/pedido\/\d+$/)) {
     const r = await safraApi('GET', '/api/cfaz/pedido/' + pathname.split('/').pop());
     return sendJSON(res, r.status, r.status >= 400 ? { error: r.body.erro || 'Pedido não encontrado' } : r.body);
