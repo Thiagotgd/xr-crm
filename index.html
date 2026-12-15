@@ -1220,10 +1220,10 @@ function abrirLinkSafra() {
   document.getElementById('sfTutor').value = c.nome || ''; document.getElementById('sfPet').value = c.pet_nome || '';
   document.getElementById('sfPedidoInfo').textContent=''; document.getElementById('sfForm').style.display=''; document.getElementById('sfResultado').style.display='none'; document.getElementById('sfBtnCriar').style.display='';
   document.querySelectorAll('#sfFormas button').forEach(b=>b.classList.toggle('current', b.dataset.f!=='debito'));
-  document.getElementById('safraModal').style.display='flex';
+  document.getElementById('safraModal').classList.add('show');
   setTimeout(()=>document.getElementById('sfValor').focus(),50);
 }
-function fecharLinkSafra(){ document.getElementById('safraModal').style.display='none'; }
+function fecharLinkSafra(){ document.getElementById('safraModal').classList.remove('show'); }
 async function sfBuscarPedido(){
   const n=document.getElementById('sfPedido').value.replace(/\D/g,''); if(!n) return;
   const b=document.getElementById('sfBtnPedido'); b.disabled=true; b.textContent='…'; const info=document.getElementById('sfPedidoInfo'); info.style.color=''; info.textContent='';
