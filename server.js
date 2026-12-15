@@ -1620,6 +1620,53 @@ async function handleRequest(req, res) {
     return sendJSON(res, 200, { ok: true });
   }
 
+  // ─── Link de pagamento Safra (xr-safrapay, porta 8115 no mesmo container) ─────
+  function safraApi(metodo, caminho, corpo) {
+    return new Promise((resolve) => {
+      const payload = corpo ? JSON.stringify(corpo) : null;
+      const headers = { 'Content-Type': 'application/json', 'X-Auth-Name': 'CRM' };
+      if (payload) headers['Content-Length'] = Buffer.byteLength(payload);
+      const rq = http.request({ hostname: '127.0.0.1', port: 8115, path: caminho, method: metodo, headers }, (rs) => {
+        let d = ''; rs.on('data', (c) => d += c);
+        rs.on('end', () => { let j = null; try { j = JSON.parse(d); } catch {} resolve({ status: rs.statusCode, body: j || { erro: d.slice(0, 200) } }); });
+      });
+      rq.on('error', (e) => resolve({ status: 502, body: { erro: 'xr-safrapay fora do ar: ' + e.message } }));
+      rq.setTimeout(45000, () => { rq.destroy(); resolve({ status: 504, body: { erro: 'xr-safrapay demorou demais' } }); });
+      if (payload) rq.write(payload); rq.end();
+    });
+  }
+  if (method === 'GET' && pathname.match(/^\/api\/safra\/pedido\/\d+$/)) {
+    const r = await safraApi('GET', '/api/cfaz/pedido/' + pathname.split('/').pop());
+    return sendJSON(res, r.status, r.status >= 400 ? { error: r.body.erro || 'Pedido não encontrado' } : r.body);
+  }
+  if (method === 'POST' && pathname.match(/^\/api\/contato\/\d+\/safra-link$/)) {
+    const id = pathname.split('/')[3];
+    const body = await parseBody(req);
+    const contato = db.prepare('SELECT * FROM contatos WHERE id = ?').get(id);
+    if (!contato) return sendJSON(res, 404, { error: 'Contato not found' });
+    if (String(contato.telefone || '').endsWith('@lid')) return sendJSON(res, 400, { error: LID_SEM_TELEFONE });
+    const criado = await safraApi('POST', '/api/links', {
+      valor_cents: body.valor_cents, parcelas_max: body.parcelas_max, tipos: body.tipos, validade_horas: body.validade_horas, descricao: body.descricao,
+      tutor_nome: body.tutor_nome || contato.nome, tutor_tel: contato.telefone, pet: body.pet || contato.pet_nome, cfaz_request_id: body.cfaz_request_id,
+      enviar_whatsapp: false, origem: 'crm', criado_por: 'CRM',
+    });
+    if (criado.status >= 400 || !criado.body.link) return sendJSON(res, criado.status >= 400 ? criado.status : 502, { error: criado.body.erro || 'Falha ao criar o link' });
+    const link = criado.body.link;
+    const det = await safraApi('GET', '/api/links/' + link.id);
+    const texto = (det.body && det.body.mensagem) || ('Segue o link de pagamento da XR Diagnóstico Veterinária: ' + link.url);
+    // Envia nesta conversa e guarda a mensagem como as outras enviadas pelo CRM
+    let enviado = false, erroEnvio = null;
+    try {
+      const r = await evoSendText(contato.telefone, texto);
+      const waKey = (r && r.key) || {};
+      db.prepare("INSERT INTO mensagens (contato_id, direcao, texto, tipo, wa_msg_id, wa_remote_jid) VALUES (?, 'out', ?, 'text', ?, ?)").run(id, texto, waKey.id || '', waKey.remoteJid || jidFromPhone(contato.telefone));
+      db.prepare("UPDATE contatos SET updated_at = datetime('now','localtime'), last_message_at = datetime('now','localtime') WHERE id = ?").run(id);
+      enviado = true;
+      await safraApi('POST', '/api/links/' + link.id + '/enviado', { telefone: contato.telefone, por: 'CRM' });
+    } catch (e) { erroEnvio = e.message; console.error('[SAFRA] WhatsApp não enviou:', e.message); }
+    return sendJSON(res, 200, { ok: true, link, enviado, erro_envio: erroEnvio, texto });
+  }
+
   // ─── API: Send message via Evolution ──────────────────────────────────────
   if (method === 'POST' && pathname.match(/^\/api\/contato\/\d+\/mensagem$/)) {
     const id = pathname.split('/')[3];

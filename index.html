@@ -1177,6 +1177,82 @@ a.msg-link { color: #53bdeb; text-decoration: underline; word-break: break-all; 
 </div>
 
 <!-- Criar marcação na agenda do CFAZ a partir da conversa -->
+<div class="modal-overlay" id="safraModal" onclick="if(event.target===this)fecharLinkSafra()">
+  <div class="modal">
+    <h2>&#x1F4B3; Link de pagamento Safra</h2>
+    <div class="ag-aviso" style="font-size:13px;color:var(--text-muted);margin-bottom:4px">O tutor paga no site do Banco Safra (cartão em até 12x ou Pix). A mensagem com o link sai nesta conversa, pelo WhatsApp da recepção. Com o pedido do CFAZ informado, o recebimento é gravado no pedido sozinho quando pagar.</div>
+    <div id="sfForm">
+      <label>Pedido no CFAZ (opcional · preenche pet e valor)</label>
+      <div style="display:flex;gap:8px"><input id="sfPedido" inputmode="numeric" placeholder="nº do pedido" onkeydown="if(event.key==='Enter'){event.preventDefault();sfBuscarPedido()}"><button class="btn btn-ghost" type="button" id="sfBtnPedido" onclick="sfBuscarPedido()">Buscar</button></div>
+      <div id="sfPedidoInfo" style="font-size:12.5px;color:var(--success,#22c55e);min-height:16px;margin-top:4px"></div>
+      <div style="display:flex;gap:10px">
+        <div style="flex:1;min-width:0"><label>Tutor</label><input id="sfTutor"></div>
+        <div style="flex:1;min-width:0"><label>Pet</label><input id="sfPet"></div>
+      </div>
+      <div style="display:flex;gap:10px">
+        <div style="flex:1.2;min-width:0"><label>Valor (R$)</label><input id="sfValor" inputmode="decimal" placeholder="0,00"></div>
+        <div style="flex:1;min-width:0"><label>Parcelas até</label><select id="sfParc"></select></div>
+        <div style="flex:1;min-width:0"><label>Validade</label><select id="sfVal"><option value="24">24 horas</option><option value="72" selected>3 dias</option><option value="168">7 dias</option></select></div>
+      </div>
+      <label>Formas aceitas</label>
+      <div id="sfFormas" style="display:flex;gap:6px"><button type="button" class="etapa-btn current" data-f="credito" onclick="sfToggle(this)">&#x1F4B3; Crédito</button><button type="button" class="etapa-btn" data-f="debito" onclick="sfToggle(this)">&#x1F3E6; Débito</button><button type="button" class="etapa-btn current" data-f="pix" onclick="sfToggle(this)">&#x26A1; Pix</button></div>
+      <label>Descrição na tela de pagamento (opcional)</label><input id="sfDesc" placeholder="ex.: Tomografia de crânio">
+    </div>
+    <div id="sfResultado" style="display:none;margin-top:12px"></div>
+    <div class="modal-actions">
+      <button class="btn btn-ghost" onclick="fecharLinkSafra()">Fechar</button>
+      <a class="btn btn-ghost" href="https://safra.xrdiagnostico.tech" target="_blank" style="text-decoration:none">Ver todos os links</a>
+      <span style="flex:1"></span>
+      <button class="btn btn-primary" id="sfBtnCriar" onclick="sfCriar()">Criar e enviar</button>
+    </div>
+  </div>
+</div>
+<script>
+const sfFmt = (c) => (Number(c||0)/100).toLocaleString('pt-BR',{style:'currency',currency:'BRL'});
+function sfToggle(b){ b.classList.toggle('current'); if(!document.querySelector('#sfFormas .current')) b.classList.add('current'); }
+function abrirLinkSafra() {
+  if (!currentChatContato) return;
+  const c = currentChatContato;
+  if (String(c.telefone||'').endsWith('@lid')) return toast('Este contato ainda está sem telefone traduzido; não dá para enviar por aqui.', 'err');
+  const sel = document.getElementById('sfParc');
+  if (!sel.options.length) for (let i=1;i<=12;i++){ const o=document.createElement('option'); o.value=i; o.textContent=i===1?'à vista':i+'x'; if(i===12)o.selected=true; sel.appendChild(o); }
+  ['sfPedido','sfValor','sfDesc'].forEach(id=>document.getElementById(id).value='');
+  document.getElementById('sfTutor').value = c.nome || ''; document.getElementById('sfPet').value = c.pet_nome || '';
+  document.getElementById('sfPedidoInfo').textContent=''; document.getElementById('sfForm').style.display=''; document.getElementById('sfResultado').style.display='none'; document.getElementById('sfBtnCriar').style.display='';
+  document.querySelectorAll('#sfFormas button').forEach(b=>b.classList.toggle('current', b.dataset.f!=='debito'));
+  document.getElementById('safraModal').style.display='flex';
+  setTimeout(()=>document.getElementById('sfValor').focus(),50);
+}
+function fecharLinkSafra(){ document.getElementById('safraModal').style.display='none'; }
+async function sfBuscarPedido(){
+  const n=document.getElementById('sfPedido').value.replace(/\D/g,''); if(!n) return;
+  const b=document.getElementById('sfBtnPedido'); b.disabled=true; b.textContent='…'; const info=document.getElementById('sfPedidoInfo'); info.style.color=''; info.textContent='';
+  try {
+    const p = await api('GET', '/api/safra/pedido/'+n);
+    const set=(id,v)=>{ const el=document.getElementById(id); if(v&&!el.value) el.value=v; };
+    set('sfTutor',p.tutor); set('sfPet',p.pet); if(p.valorCents) set('sfValor',(p.valorCents/100).toFixed(2).replace('.',','));
+    info.textContent='Pedido '+(p.numero||n)+': '+[p.pet,p.tutor,p.valorCents?sfFmt(p.valorCents):''].filter(Boolean).join(' · ');
+  } catch(e) { info.style.color='var(--danger,#ef4444)'; info.textContent=e.message; }
+  b.disabled=false; b.textContent='Buscar';
+}
+async function sfCriar(){
+  const c=currentChatContato; if(!c) return;
+  const v=document.getElementById('sfValor').value.trim(); const cents=Math.round(Number(v.replace(/\./g,'').replace(',','.'))*100);
+  if(!(cents>=100)) { toast('Informe o valor do link', 'err'); document.getElementById('sfValor').focus(); return; }
+  const tipos=[...document.querySelectorAll('#sfFormas .current')].map(b=>b.dataset.f);
+  const b=document.getElementById('sfBtnCriar'); b.disabled=true; b.textContent='Criando…';
+  try {
+    const d = await api('POST', '/api/contato/'+c.id+'/safra-link', { valor_cents:cents, parcelas_max:Number(document.getElementById('sfParc').value), tipos, validade_horas:Number(document.getElementById('sfVal').value), descricao:document.getElementById('sfDesc').value, tutor_nome:document.getElementById('sfTutor').value, pet:document.getElementById('sfPet').value, cfaz_request_id:document.getElementById('sfPedido').value });
+    const l=d.link; const res=document.getElementById('sfResultado');
+    res.innerHTML = '<div style="background:rgba(34,197,94,.12);color:#22c55e;border-radius:8px;padding:10px 12px;font-size:14px">&#x2705; Link de <b>'+sfFmt(l.valor_cents)+'</b>'+(l.parcelas_max>1?' em até '+l.parcelas_max+'x':'')+(d.enviado?' enviado nesta conversa.':' criado.')+'</div>'
+      + (d.erro_envio?'<div style="background:rgba(239,68,68,.12);color:#ef4444;border-radius:8px;padding:10px 12px;font-size:13px;margin-top:8px">A mensagem não saiu: '+esc(d.erro_envio)+'. Copie o link e mande por outro caminho.</div>':'')
+      + '<div style="display:flex;gap:8px;align-items:center;background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:10px;margin-top:8px"><code id="sfUrl" style="flex:1;font-size:13px;word-break:break-all">'+esc(l.url)+'</code><button class="btn btn-ghost btn-sm" onclick="navigator.clipboard.writeText(document.getElementById(\'sfUrl\').textContent).then(()=>toast(\'Link copiado\'))">Copiar</button></div>';
+    document.getElementById('sfForm').style.display='none'; res.style.display=''; b.style.display='none';
+    if (d.enviado) { try { await abrirConversaChat(c.id, { manterRolagem: false }); } catch(e) { try { renderConversaChat('fim'); } catch(_) {} } }
+  } catch(e) { toast(e.message, 'err'); }
+  b.disabled=false; b.textContent='Criar e enviar';
+}
+</script>
 <div class="modal-overlay" id="agendaModal" onclick="if(event.target===this)fecharAgenda()">
   <div class="modal">
     <h2>Criar na agenda do CFAZ</h2>
@@ -3179,6 +3255,7 @@ function renderConversaChat(rolar, chegouDoCliente) {
     '<div class="ch-actions">' +
       '<a href="https://wa.me/' + c.telefone + '" target="_blank" class="wa-link" style="font-size:14px">WhatsApp</a>' +
       '<button class="btn btn-ghost btn-sm" onclick="abrirAgendaCfaz(null)" title="Criar uma marcação na agenda do CFAZ" style="font-size:12px;padding:4px 8px">&#x1F4C5; Agenda</button>' +
+      '<button class="btn btn-ghost btn-sm" onclick="abrirLinkSafra()" title="Gerar link de pagamento do Banco Safra e mandar nesta conversa" style="font-size:12px;padding:4px 8px">&#x1F4B3; Link Safra</button>' +
       botaoAthena(c) +
       '<button class="btn btn-ghost btn-sm ch-fixar' + (c.pinado ? ' ativo' : '') + '" id="btnFixar" onclick="fixarConversaAberta()" title="' + (c.pinado ? 'Conversa fixada no topo da lista. Clique para desafixar.' : 'Fixar esta conversa no topo da lista') + '" style="font-size:12px;padding:4px 8px">&#x1F4CC; ' + (c.pinado ? 'Fixada' : 'Fixar') + '</button>' +
       '<button class="btn btn-ghost btn-sm" onclick="openEditModalChat()" style="font-size:12px;padding:4px 8px">Editar</button>' +
