@@ -48,6 +48,8 @@ module.exports = function montar(ctx) {
     criado_por TEXT DEFAULT ''
   )`);
   try { db.exec('CREATE INDEX IF NOT EXISTS idx_pedidos_data ON pedidos_exame(data_exame)'); } catch {}
+  for (const col of ['conferido INTEGER DEFAULT 0', "conferido_em TEXT DEFAULT ''", "conferido_por TEXT DEFAULT ''"]) { try { db.exec('ALTER TABLE pedidos_exame ADD COLUMN ' + col); } catch {} }
+  db.exec("CREATE TABLE IF NOT EXISTS pedidos_ignorados (msg_id INTEGER PRIMARY KEY, contato_id INTEGER, quando TEXT DEFAULT (datetime('now','localtime')), quem TEXT DEFAULT '')");
   try { db.exec('CREATE INDEX IF NOT EXISTS idx_pedidos_contato ON pedidos_exame(contato_id)'); } catch {}
   db.exec('CREATE TABLE IF NOT EXISTS pedidos_config (key TEXT PRIMARY KEY, value TEXT)');
 
@@ -102,13 +104,99 @@ module.exports = function montar(ctx) {
   function doContato(contatoId) {
     return db.prepare(`SELECT ${COLS} FROM pedidos_exame p LEFT JOIN contatos c ON c.id = p.contato_id WHERE p.contato_id = ? AND p.status != 'cancelado' ORDER BY p.data_exame DESC, p.id DESC`).all(contatoId).map(completar);
   }
+
+  // ─── mais de um pedido do mesmo paciente (17/12/2026, pedido do Thiago) ───────────────
+  // O CRM NUNCA escolhe entre pedidos (anexar o errado = esquecer um segmento ou fazer exame a mais). Quando o mesmo
+  // exame tem 2+ arquivos marcados, ou a conversa tem outro pedido lido pela IA que ninguém marcou, o exame fica
+  // "a conferir": aviso na aba Pedidos, na Fila, na mensagem do grupo, e o anexo automático no CFAZ espera a recepção
+  // clicar "conferido" (com observação para a equipe, se quiser).
+  const chaveExame = p => p.contato_id + '|' + p.data_exame;
+  function irmaos(p) {
+    return db.prepare(`SELECT ${COLS} FROM pedidos_exame p LEFT JOIN contatos c ON c.id = p.contato_id WHERE p.contato_id = ? AND p.data_exame = ? AND p.status != 'cancelado' ORDER BY p.id`).all(p.contato_id, p.data_exame).map(completar);
+  }
+  // Pedidos lidos pela IA na conversa que ninguém marcou nem descartou (marcação desfeita = descartado).
+  function outrosNaConversa(contatoId, grupo) {
+    const marcados = new Set(db.prepare('SELECT msg_id FROM pedidos_exame WHERE contato_id = ?').all(contatoId).map(r => r.msg_id));
+    const ignorados = new Set(db.prepare('SELECT msg_id FROM pedidos_ignorados WHERE contato_id = ?').all(contatoId).map(r => r.msg_id));
+    const pets = (grupo || []).map(p => norm(p.pet)).filter(Boolean);
+    const rows = db.prepare(`SELECT m.id, m.created_at, a.dados FROM mensagens m JOIN anexos_lidos a ON a.msg_id = m.id WHERE m.contato_id = ? AND m.direcao = 'in' AND a.tipo = 'pedido_exame' AND m.created_at >= datetime('now','localtime','-120 days') ORDER BY m.created_at`).all(contatoId);
+    const out = [];
+    for (const r of rows) {
+      if (marcados.has(r.id) || ignorados.has(r.id)) continue;
+      let d = {}; try { d = r.dados ? JSON.parse(r.dados) : {}; } catch {}
+      const pet = norm((d.paciente || {}).nome);
+      if (pet && pets.length && !pets.some(x => x === pet || x.includes(pet) || pet.includes(x))) continue;   // outro paciente da mesma clínica
+      out.push({ msg_id: r.id, created_at: r.created_at, pet: String((d.paciente || {}).nome || '').trim(), exames: (Array.isArray(d.exames) ? d.exames : []).map(e => String(e.exame || '').trim()).filter(Boolean) });
+    }
+    return out;
+  }
+  function alertaExame(grupo) {
+    if (!grupo || !grupo.length) return null;
+    const outros = outrosNaConversa(grupo[0].contato_id, grupo);
+    const conferidoEm = grupo.every(p => p.conferido) ? grupo.map(p => p.conferido_em || '').sort().pop() : '';
+    const novos = conferidoEm ? outros.filter(o => String(o.created_at) > conferidoEm) : outros;
+    const partes = [];
+    if (grupo.length > 1 && !conferidoEm) partes.push(grupo.length + ' arquivos marcados como pedido');
+    if (novos.length) partes.push((conferidoEm ? 'chegou depois de conferido: ' : '') + novos.length + ' outro' + (novos.length > 1 ? 's' : '') + ' pedido' + (novos.length > 1 ? 's' : '') + ' na conversa sem marcar (' + novos.map(o => ddmm(o.created_at) + (o.exames.length ? ': ' + o.exames.join(', ') : '')).join('; ') + ')');
+    if (!partes.length) return null;
+    return { texto: partes.join(' · ') + '. Conferir qual vale antes do exame.', marcados: grupo.length, novos: novos.length, conferido_em: conferidoEm };
+  }
+  function conferir(id, quem, obs) {
+    const p = porId(id);
+    if (!p) throw Object.assign(new Error('Pedido não encontrado'), { status: 404 });
+    const g = irmaos(p), agora = agoraStr();
+    for (const x of g) db.prepare('UPDATE pedidos_exame SET conferido = 1, conferido_em = ?, conferido_por = ? WHERE id = ?').run(agora, String(quem || '').slice(0, 60), x.id);
+    if (obs !== undefined && String(obs).trim()) db.prepare('UPDATE pedidos_exame SET obs = ? WHERE id = ?').run(String(obs).trim().slice(0, 300), g[0].id);
+    proximosCache.em = 0;
+    log(`exame ${p.pet} ${p.data_exame} conferido (${g.length} arquivo(s))${quem ? ' por ' + quem : ''}${obs ? ': ' + String(obs).slice(0, 80) : ''}`);
+    return { ok: true, pedidos: irmaos(p) };
+  }
+  function ignorarMsg(msgId, quem, desfazer) {
+    const msg = db.prepare('SELECT id, contato_id FROM mensagens WHERE id = ?').get(Number(msgId || 0));
+    if (!msg) throw Object.assign(new Error('Mensagem não encontrada'), { status: 404 });
+    if (desfazer) db.prepare('DELETE FROM pedidos_ignorados WHERE msg_id = ?').run(msg.id);
+    else db.prepare('INSERT OR REPLACE INTO pedidos_ignorados (msg_id, contato_id, quem) VALUES (?, ?, ?)').run(msg.id, msg.contato_id, String(quem || '').slice(0, 60));
+    proximosCache.em = 0;
+    return { ok: true };
+  }
+  // "vale também": o arquivo novo entra junto no mesmo exame (os dois vão ao grupo e ao CFAZ) e o exame fica conferido
+  function juntar(id, msgId, quem) {
+    const p = porId(id);
+    if (!p) throw Object.assign(new Error('Pedido não encontrado'), { status: 404 });
+    criar(p.contato_id, { msg_id: msgId, data_exame: p.data_exame, hora: p.hora, tipo: p.tipo, pet: p.pet, tutor: p.tutor, evento_id: p.evento_id }, quem);
+    return conferir(p.id, quem);
+  }
+  // "substitui": o novo vira o pedido do exame e as marcações antigas são desfeitas
+  function substituir(id, msgId, quem) {
+    const p = porId(id);
+    if (!p) throw Object.assign(new Error('Pedido não encontrado'), { status: 404 });
+    const novo = criar(p.contato_id, { msg_id: msgId, data_exame: p.data_exame, hora: p.hora, tipo: p.tipo, pet: p.pet, tutor: p.tutor, evento_id: p.evento_id, obs: p.obs }, quem);
+    for (const x of irmaos(p)) if (x.id !== novo.id && x.status !== 'anexado') db.prepare("UPDATE pedidos_exame SET status = 'cancelado' WHERE id = ?").run(x.id);
+    proximosCache.em = 0;
+    log(`pedido ${p.id} substituído por ${novo.id} (${p.pet} ${p.data_exame})${quem ? ' por ' + quem : ''}`);
+    return { ok: true, pedidos: irmaos(p) };
+  }
+  const quemReq = req => String(req.headers['x-auth-name'] || req.headers['x-auth-user'] || '');
   // Junta a cada mensagem o pedido marcado a partir dela (para a conversa mostrar "✓ Pedido do exame de dd/mm").
   function anexarPedidos(mensagens) {
     if (!mensagens || !mensagens.length) return;
     const ids = mensagens.map(m => m.id);
-    const rows = db.prepare(`SELECT id, msg_id, data_exame, hora, tipo, status, pet FROM pedidos_exame WHERE status != 'cancelado' AND msg_id IN (${ids.map(() => '?').join(',')})`).all(...ids);
+    const rows = db.prepare(`SELECT id, msg_id, contato_id, data_exame, hora, tipo, status, pet, conferido FROM pedidos_exame WHERE status != 'cancelado' AND msg_id IN (${ids.map(() => '?').join(',')})`).all(...ids);
     const por = {}; for (const r of rows) por[r.msg_id] = r;
     for (const m of mensagens) if (por[m.id]) m.pedido = por[m.id];
+    // exames de hoje em diante desta conversa: quantos arquivos cada um tem, aviso de conferir e "outro pedido" sem marcar
+    try {
+      const cid = (rows[0] || {}).contato_id || (mensagens.find(m => m.contato_id) || {}).contato_id || (db.prepare('SELECT contato_id FROM mensagens WHERE id = ?').get(ids[0]) || {}).contato_id;
+      if (!cid) return;
+      const futuros = db.prepare(`SELECT ${COLS} FROM pedidos_exame p LEFT JOIN contatos c ON c.id = p.contato_id WHERE p.contato_id = ? AND p.status != 'cancelado' AND p.data_exame >= ? ORDER BY p.data_exame, p.id`).all(cid, hojeSP());
+      if (!futuros.length) return;
+      const grupos = {}; for (const p of futuros) (grupos[chaveExame(p)] = grupos[chaveExame(p)] || []).push(p);
+      for (const k in grupos) {
+        const g = grupos[k], al = alertaExame(g);
+        for (const p of g) if (por[p.msg_id]) { por[p.msg_id].irmaos = g.length; por[p.msg_id].alerta = al ? al.texto : ''; }
+        for (const o of outrosNaConversa(cid, g)) { const m = mensagens.find(x => x.id === o.msg_id); if (m && !m.pedido) m.pedido_outro = { data_exame: g[0].data_exame, hora: g[0].hora, pet: g[0].pet, pedido_id: g[0].id }; }
+      }
+    } catch (e) { erro('anexarPedidos:', e.message); }
   }
   // Arquivos da conversa que podem ser o pedido (fotos e PDFs dos últimos 120 dias), com a leitura da IA quando houver.
   function arquivosCandidatos(contatoId) {
@@ -170,6 +258,7 @@ module.exports = function montar(ctx) {
       contato.id, msg.id, msg.media_path, nomeArq,
       String(body.pet || contato.pet_nome || '').trim().slice(0, 80), String(body.tutor || contato.nome || '').trim().slice(0, 120), contato.telefone || '',
       String(body.tipo || '').trim().slice(0, 12), data, hora, eventoId, String(body.obs || '').slice(0, 300), String(quem || '').slice(0, 60));
+    db.prepare("UPDATE pedidos_exame SET conferido = 0 WHERE contato_id = ? AND data_exame = ? AND status != 'cancelado' AND id != ?").run(contato.id, data, r.lastInsertRowid);
     proximosCache.em = 0;
     log(`pedido ${r.lastInsertRowid} marcado: ${body.pet || contato.pet_nome || '?'} ${data} ${hora} ${body.tipo || ''} (contato ${contato.id}, msg ${msg.id})`);
     return porId(r.lastInsertRowid);
@@ -220,16 +309,19 @@ module.exports = function montar(ctx) {
         p = cand.find(x => x.pet && tit.includes(norm(x.pet))) || cand.find(x => x.hora && x.hora === ev.hora) || (cand.length === 1 && !cand[0].hora ? cand[0] : null);
         if (!p && cand.length === 1 && ev.telefone && fimTel(ev.telefone) && fimTel(ev.telefone) === fimTel(cand[0].telefone)) p = cand[0];
       }
-      if (p) usados.add(p.id);
-      return p || null;
+      if (!p) return null;
+      const g = pedidos.filter(x => chaveExame(x) === chaveExame(p));
+      for (const x of g) usados.add(x.id);
+      return g;
     };
     // marcação sem pedido: acha a conversa pelo telefone da marcação, para a tela abrir direto nela
     const contatoPorTel = tel => { const f = fimTel(tel); if (!f) return null; const c = db.prepare("SELECT id FROM contatos WHERE telefone LIKE ? AND telefone NOT LIKE '%@lid' ORDER BY last_message_at DESC LIMIT 1").get('%' + f); return c ? c.id : null; };
     const porDia = {};
-    for (const ev of eventos) { const pedido = ligar(ev); (porDia[ev.data] = porDia[ev.data] || []).push({ ...ev, pedido, contato_id: pedido ? pedido.contato_id : contatoPorTel(ev.telefone) }); }
-    for (const p of pedidos) if (!usados.has(p.id)) (porDia[p.data_exame] = porDia[p.data_exame] || []).push({ evento_id: p.evento_id || null, data: p.data_exame, hora: p.hora, tipo: p.tipo, titulo: p.tipo || 'Exame', descricao: '', sem_evento: true, pedido: p });
+    for (const ev of eventos) { const g = ligar(ev), pedido = g ? g[0] : null; (porDia[ev.data] = porDia[ev.data] || []).push({ ...ev, pedido, pedidos: g || [], alerta: g ? alertaExame(g) : null, contato_id: pedido ? pedido.contato_id : contatoPorTel(ev.telefone) }); }
+    const soltos = {}; for (const p of pedidos) if (!usados.has(p.id)) (soltos[chaveExame(p)] = soltos[chaveExame(p)] || []).push(p);
+    for (const k in soltos) { const g = soltos[k], p = g[0]; (porDia[p.data_exame] = porDia[p.data_exame] || []).push({ evento_id: p.evento_id || null, data: p.data_exame, hora: p.hora, tipo: p.tipo, titulo: p.tipo || 'Exame', descricao: '', sem_evento: true, pedido: p, pedidos: g, alerta: alertaExame(g), contato_id: p.contato_id }); }
     const lista = Object.keys(porDia).sort().map(d => ({ data: d, rotulo: (d === hoje ? 'Hoje · ' : d === hojeSP(1) ? 'Amanhã · ' : '') + diaSemana(d) + ', ' + ddmm(d), itens: porDia[d].sort((a, b) => String(a.hora).localeCompare(String(b.hora))) }));
-    const r = { hoje, ate, dias: lista, atrasados, aviso: avisoAgenda, resumo: { exames: eventos.length, com_pedido: pedidos.filter(p => usados.has(p.id)).length, sem_pedido: eventos.filter(e => !lista.some(d => d.itens.some(i => i.evento_id === e.evento_id && i.pedido))).length } };
+    const r = { hoje, ate, dias: lista, atrasados, aviso: avisoAgenda, resumo: { exames: eventos.length, com_pedido: pedidos.filter(p => usados.has(p.id)).length, sem_pedido: eventos.filter(e => !lista.some(d => d.itens.some(i => i.evento_id === e.evento_id && i.pedido))).length, conferir: lista.reduce((n, d) => n + d.itens.filter(i => i.alerta).length, 0) } };
     proximosCache = { em: Date.now(), dias, lista: r };
     return r;
   }
@@ -324,16 +416,17 @@ module.exports = function montar(ctx) {
     if (anexando.has(p.id)) return { ok: false, erro: 'já está anexando' };
     anexando.add(p.id);
     try {
-      const outro = db.prepare("SELECT id, pet FROM pedidos_exame WHERE cfaz_request_id = ? AND status = 'anexado' AND id != ?").get(String(cfazId), p.id);
+      const outro = db.prepare("SELECT id, pet FROM pedidos_exame WHERE cfaz_request_id = ? AND status = 'anexado' AND id != ? AND NOT (contato_id = ? AND data_exame = ?)").get(String(cfazId), p.id, p.contato_id, p.data_exame);
       if (outro) throw new Error('O pedido ' + cfazId + ' do CFAZ já recebeu o pedido de ' + (outro.pet || '#' + outro.id) + '.');
       const arq = path.join(MEDIA_DIR, p.media_path);
       const buf = fs.readFileSync(arq);
-      const nomeBase = ('Pedido medico - ' + (p.pet || 'exame')).normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^A-Za-z0-9._ -]/g, '_').trim();
+      const grupo = irmaos(p);
+      const nomeBase = ('Pedido medico - ' + (p.pet || 'exame') + (grupo.length > 1 ? ' ' + (grupo.findIndex(x => x.id === p.id) + 1) + ' de ' + grupo.length : '')).normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^A-Za-z0-9._ -]/g, '_').trim();
       const nome = nomeBase + extDe(p.media_path);
       // já tem um pedido médico nos anexos? então não sobe de novo (foi a recepção, ou outra rodada)
       let existentes = [];
       try { existentes = await arquivosDoRequest(cfazId); } catch (e) { erro('listar anexos:', e.message); }
-      const repetido = existentes.find(a => norm(a.nome).startsWith('pedido medico'));
+      const repetido = existentes.find(a => norm(a.nome) === norm(nome)) || (grupo.length === 1 ? existentes.find(a => norm(a.nome).startsWith('pedido medico')) : null);
       let archiveId = repetido ? String(repetido.id) : '';
       if (!repetido) archiveId = await subirArquivo(cfazId, buf, nome, mimeDe(p.media_path));
       db.prepare("UPDATE pedidos_exame SET status = 'anexado', cfaz_request_id = ?, cfaz_archive_id = ?, anexado_em = ?, anexo_erro = '', anexo_origem = ? WHERE id = ?").run(String(cfazId), archiveId, agoraStr(), String(origem || ''), p.id);
@@ -363,15 +456,21 @@ module.exports = function montar(ctx) {
     try {
       const fichas = await requestsDoDia(hoje);
       const jaUsadas = new Set(db.prepare("SELECT cfaz_request_id FROM pedidos_exame WHERE status = 'anexado' AND data_exame >= ?").all(hojeSP(-3)).map(r => r.cfaz_request_id));
-      const novos = {};
+      const novos = {}, feitos = new Set();
+      const alertas = {}; for (const p of pendentes) { const k = chaveExame(p); if (!(k in alertas)) { const a = alertaExame(irmaos(p)); alertas[k] = a ? a.texto : ''; } }
       for (const p of pendentes) {
+        if (feitos.has(p.id)) continue;
+        const conferirTxt = alertas[chaveExame(p)] || '';
         const lista = fichas.filter(q => !jaUsadas.has(q.cfaz_id)).map(q => Object.assign({ cfaz_id: q.cfaz_id, animal: q.animal, tutor: q.tutor }, pontuar(p, q))).filter(r => r.pontos >= 30).sort((a, b) => b.pontos - a.pontos);
         const certos = lista.filter(temCerteza);
-        if (certos.length === 1 || (certos.length > 1 && certos[0].pontos > certos[1].pontos)) {
-          try { await anexarNoCfaz(p.id, certos[0].cfaz_id, 'automático: ' + certos[0].motivos.join(', ')); jaUsadas.add(certos[0].cfaz_id); continue; }
-          catch (e) { /* fica como candidato; o erro já foi gravado no pedido */ }
+        if (!conferirTxt && (certos.length === 1 || (certos.length > 1 && certos[0].pontos > certos[1].pontos))) {
+          try {
+            await anexarNoCfaz(p.id, certos[0].cfaz_id, 'automático: ' + certos[0].motivos.join(', ')); jaUsadas.add(certos[0].cfaz_id);
+            for (const x of pendentes) if (x.id !== p.id && chaveExame(x) === chaveExame(p)) { feitos.add(x.id); try { await anexarNoCfaz(x.id, certos[0].cfaz_id, 'automático: junto com o pedido ' + p.id); } catch (e) {} }
+            continue;
+          } catch (e) { /* fica como candidato; o erro já foi gravado no pedido */ }
         }
-        if (lista.length) novos[p.id] = lista.slice(0, 3);
+        if (lista.length) novos[p.id] = lista.slice(0, 3).map(c => Object.assign(c, conferirTxt ? { conferir: conferirTxt } : {}));
       }
       candidatosHoje = novos;
       ultimoCruzamento = { em: Date.now(), erro: '', fichas: fichas.length, pendentes: pendentes.length };
@@ -385,6 +484,8 @@ module.exports = function montar(ctx) {
   function hoje() {
     const h = hojeSP();
     const pedidos = listar(h, h).map(p => Object.assign(p, { candidatos: p.status === 'aguardando' ? (candidatosHoje[p.id] || []) : [] }));
+    const grupos = {}; for (const p of pedidos) (grupos[chaveExame(p)] = grupos[chaveExame(p)] || []).push(p);
+    for (const k in grupos) { const a = alertaExame(grupos[k]); for (const p of grupos[k]) { p.alerta = a ? a.texto : ''; p.irmaos = grupos[k].map(x => x.id); } }
     return { hoje: h, pedidos, cruzamento: ultimoCruzamento };
   }
 
@@ -422,7 +523,7 @@ module.exports = function montar(ctx) {
   const intervalo = () => 20000 + Math.floor(Math.random() * 25000);   // 20 a 45 s entre envios (regra da casa)
   function legenda(p, i, n) {
     const tipo = p.tipo ? ' · *' + p.tipo + '*' : '';
-    return `${i}/${n} 🕘 ${p.hora || 'sem hora'} · *${p.pet || 'paciente'}*${tipo}\nTutor: ${p.tutor || p.contato_nome || '—'}${p.obs ? '\n' + p.obs : ''}`;
+    return `${i}/${n} 🕘 ${p.hora || 'sem hora'} · *${p.pet || 'paciente'}*${tipo}${p._rot || ''}\nTutor: ${p.tutor || p.contato_nome || '—'}${p.obs ? '\n' + p.obs : ''}${p._alerta ? '\n⚠️ ' + p._alerta : ''}`;
   }
   let disparando = false;
   async function disparar(opts) {
@@ -439,8 +540,12 @@ module.exports = function montar(ctx) {
     disparando = true;
     const enviados = [], erros = [];
     try {
+      const grupos = []; for (const p of pedidos) { let g = grupos.find(x => chaveExame(x[0]) === chaveExame(p)); if (!g) grupos.push(g = []); g.push(p); }
+      const conferir = [];
+      for (const g of grupos) { const a = alertaExame(g); for (let i = 0; i < g.length; i++) { g[i]._rot = g.length > 1 ? ` · arquivo ${i + 1} de ${g.length}` : ''; g[i]._alerta = a ? a.texto : ''; } if (a) conferir.push(`• *${g[0].pet || 'paciente'}* (${g[0].hora || '--:--'}): ${a.texto}${g[0].obs ? '\n  _Obs da recepção: ' + g[0].obs + '_' : ''}`); }
       const cab = `📋 *Pedidos dos exames de hoje · ${diaSemana(h)}, ${ddmm(h)}*\n` +
-        (pedidos.length ? pedidos.map((p, i) => `${i + 1}. ${p.hora || '--:--'} · *${p.pet || 'paciente'}*${p.tipo ? ' · ' + p.tipo : ''} · ${p.tutor || p.contato_nome || ''}`).join('\n') : '_Nenhum pedido marcado no CRM para hoje._') +
+        (grupos.length ? grupos.map((g, i) => `${i + 1}. ${g[0].hora || '--:--'} · *${g[0].pet || 'paciente'}*${g[0].tipo ? ' · ' + g[0].tipo : ''} · ${g[0].tutor || g[0].contato_nome || ''}${g.length > 1 ? ' · ' + g.length + ' arquivos' : ''}`).join('\n') : '_Nenhum pedido marcado no CRM para hoje._') +
+        (conferir.length ? `\n\n⚠️ *CONFERIR ANTES DO EXAME* (mais de um pedido do mesmo paciente):\n` + conferir.join('\n') : '') +
         (semPedido.length ? `\n\n⚠️ Na agenda do CFAZ *sem pedido no CRM*:\n` + semPedido.map(i => `• ${i.hora} · ${i.tipo || ''} ${i.titulo || ''}${i.descricao ? ' · ' + i.descricao : ''}`).join('\n') : '') +
         `\n\n_(envio automático do CRM; os arquivos vêm a seguir)_`;
       let r = await evo('POST', `/message/sendText/${chipAtual()}`, { number: grupo, text: cab });
@@ -538,6 +643,18 @@ module.exports = function montar(ctx) {
       try { return sendJSON(res, 200, await anexarNoCfaz(Number(m[1]), String(b.cfaz_id || ''), b.origem || 'manual')); }
       catch (e) { return sendJSON(res, e.status || 502, { error: e.message }); }
     }
+    if ((m = pathname.match(/^\/api\/pedidos\/(\d+)\/conferir$/)) && method === 'POST') {
+      const b = await parseBody(req);
+      try { return sendJSON(res, 200, conferir(Number(m[1]), quemReq(req), b.obs)); } catch (e) { return sendJSON(res, e.status || 500, { error: e.message }); }
+    }
+    if ((m = pathname.match(/^\/api\/pedidos\/(\d+)\/(junto|substituir)$/)) && method === 'POST') {
+      const b = await parseBody(req);
+      try { return sendJSON(res, 200, (m[2] === 'junto' ? juntar : substituir)(Number(m[1]), Number(b.msg_id || 0), quemReq(req))); } catch (e) { return sendJSON(res, e.status || 500, { error: e.message }); }
+    }
+    if (pathname === '/api/pedidos/ignorar' && method === 'POST') {
+      const b = await parseBody(req);
+      try { return sendJSON(res, 200, ignorarMsg(b.msg_id, quemReq(req), !!b.desfazer)); } catch (e) { return sendJSON(res, e.status || 500, { error: e.message }); }
+    }
     if ((m = pathname.match(/^\/api\/pedidos\/(\d+)$/)) && method === 'PUT') {
       try { return sendJSON(res, 200, atualizar(Number(m[1]), await parseBody(req))); } catch (e) { return sendJSON(res, e.status || 500, { error: e.message }); }
     }
@@ -545,7 +662,9 @@ module.exports = function montar(ctx) {
       try { return sendJSON(res, 200, cancelar(Number(m[1]))); } catch (e) { return sendJSON(res, e.status || 500, { error: e.message }); }
     }
     if ((m = pathname.match(/^\/api\/contato\/(\d+)\/pedidos$/)) && method === 'GET') {
-      return sendJSON(res, 200, { pedidos: doContato(Number(m[1])), sugestao: sugestaoDoContato(Number(m[1])) });
+      const lista = doContato(Number(m[1])); const grupos = {}; for (const p of lista) (grupos[chaveExame(p)] = grupos[chaveExame(p)] || []).push(p);
+      for (const k in grupos) { const a = alertaExame(grupos[k]); for (const p of grupos[k]) { p.alerta = a ? a.texto : ''; p.irmaos = grupos[k].length; } }
+      return sendJSON(res, 200, { pedidos: lista, sugestao: sugestaoDoContato(Number(m[1])) });
     }
     if ((m = pathname.match(/^\/api\/contato\/(\d+)\/pedidos\/arquivos$/)) && method === 'GET') {
       return sendJSON(res, 200, { arquivos: arquivosCandidatos(Number(m[1])), sugestao: sugestaoDoContato(Number(m[1])) });
