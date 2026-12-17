@@ -628,6 +628,37 @@ button.msg-agenda { background: var(--wa-header); color: var(--text); border: 1p
 button.msg-agenda:hover { filter: brightness(1.1); }
 .msg-agenda.feito { color: var(--text-muted); background: var(--wa-dia-bg); }
 .msg-agenda.feito a { color: var(--wa-blue-tick); cursor: pointer; text-decoration: underline; }
+/* Pedido médico do exame agendado (17/12/2026): marca na conversa, escolha do arquivo e aba Pedidos */
+.msg-pedido.in, .msg-agenda.feito.in { align-self: flex-start; }
+.pd-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 8px; margin-top: 10px; max-height: 260px; overflow-y: auto; }
+.pd-arq { position: relative; border: 2px solid var(--border); border-radius: 10px; padding: 6px; cursor: pointer; background: var(--bg); font-size: 11px; color: var(--text-muted); }
+.pd-arq.on { border-color: var(--primary); box-shadow: 0 0 0 2px rgba(0,168,132,.25); }
+.pd-arq.ja { opacity: .55; }
+.pd-arq img, .pd-arq .pd-pdf { width: 100%; height: 84px; object-fit: cover; border-radius: 6px; background: #37474f; display: flex; align-items: center; justify-content: center; font-weight: 800; color: #fff; font-size: 16px; }
+.pd-arq-rot { margin-top: 5px; color: var(--text); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pd-arq-q { margin-top: 2px; }
+.pd-ver { position: absolute; top: 8px; right: 8px; border: none; background: rgba(0,0,0,.55); color: #fff; border-radius: 6px; padding: 2px 5px; cursor: pointer; font-size: 12px; }
+.pd-dia { background: rgba(255,255,255,0.025); border: 1px solid var(--border); border-radius: 10px; margin-top: 12px; overflow: hidden; }
+.pd-dia.atraso { border-color: var(--warning); }
+.pd-dia-h { display: flex; justify-content: space-between; gap: 10px; padding: 9px 12px; font-weight: 700; font-size: 12.5px; text-transform: uppercase; letter-spacing: .4px; border-bottom: 1px solid var(--border); color: var(--text); }
+.pd-dia-h span { font-weight: 500; text-transform: none; color: var(--text-muted); }
+.pd-item { display: flex; align-items: center; gap: 10px; padding: 9px 12px; border-bottom: 1px solid var(--border); font-size: 13.5px; }
+.pd-item:last-child { border-bottom: none; }
+.pd-item.falta { background: rgba(239,68,68,.06); }
+.pd-hora { font-weight: 700; min-width: 44px; color: var(--text); }
+.pd-tipo { font-size: 10.5px; font-weight: 800; padding: 2px 7px; border-radius: 6px; color: #fff; background: #2980b9; white-space: nowrap; }
+.pd-tipo.rm { background: #e84393; }
+.pd-nome { flex: 1; min-width: 0; color: var(--text); font-weight: 600; }
+.pd-nome small { font-weight: 400; color: var(--text-muted); }
+.pd-sub { font-size: 11.5px; color: var(--text-muted); font-weight: 400; margin-top: 1px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pd-chip { font-size: 10.5px; font-weight: 700; padding: 2px 8px; border-radius: 8px; background: rgba(134,150,160,.18); color: var(--text-muted); white-space: nowrap; }
+.pd-chip.ok { background: rgba(37,211,102,.16); color: var(--success); }
+.pd-chip.ruim { background: rgba(239,68,68,.14); color: var(--danger); }
+.pd-btns { display: flex; gap: 4px; }
+.pd-btn { border: 1px solid var(--border); background: var(--bg); color: var(--text); border-radius: 8px; padding: 4px 8px; font-size: 12px; cursor: pointer; white-space: nowrap; }
+.pd-btn:hover { border-color: var(--primary); }
+.pd-sem { font-size: 11px; color: var(--text-muted); }
+@media (max-width: 700px) { .pd-item { flex-wrap: wrap; } .pd-btns { width: 100%; justify-content: flex-end; } }
 .ag-aviso { font-size: 12.5px; color: var(--warning); line-height: 1.4; }
 .ag-aviso:empty { display: none; }
 .ag-sit { font-size: 12.5px; margin-top: 8px; color: var(--text-muted); min-height: 16px; }
@@ -871,6 +902,7 @@ a.msg-link { color: #53bdeb; text-decoration: underline; word-break: break-all; 
     <button class="crm-tab active" id="tabBtnConversas" onclick="switchTab('conversas')">Conversas</button>
     <button class="crm-tab" id="tabBtnFollowup" onclick="switchTab('followup')">🔔 Follow-up</button>
     <button class="crm-tab" id="tabBtnMetricas" onclick="switchTab('metricas')">📊 Métricas</button>
+    <button class="crm-tab" id="tabBtnPedidos" onclick="switchTab('pedidos')">📋 Pedidos</button>
     <!-- custom tabs inserted here dynamically -->
   </div>
   <div class="header-actions">
@@ -957,6 +989,22 @@ a.msg-link { color: #53bdeb; text-decoration: underline; word-break: break-all; 
     </div>
   </div>
   <div id="fuList"></div>
+</div>
+
+<!-- Tab: Pedidos dos exames agendados (17/12/2026): o que a equipe vai fazer nos próximos dias, com o pedido do veterinário -->
+<div id="tabPedidos" style="display:none;flex:1;overflow-y:auto">
+  <div class="fu-top">
+    <div>
+      <h2 style="font-size:16px;font-weight:700;margin:0">📋 Pedidos dos exames agendados</h2>
+      <div class="fu-sub" id="pdSub">carregando…</div>
+      <div class="fu-sub" id="pdCfgResumo"></div>
+    </div>
+    <div style="display:flex;gap:8px;align-items:center">
+      <button class="btn btn-ghost btn-sm" onclick="loadPedidos()" title="Atualizar agora">🔄</button>
+      <button class="btn btn-ghost btn-sm" onclick="pedidosCfgAbrir()" title="Grupo e hora do envio matinal dos pedidos">⚙️ Envio ao grupo</button>
+    </div>
+  </div>
+  <div id="pdDias" style="padding:10px 18px 30px"></div>
 </div>
 
 <!-- Tab: Métricas (visão do gestor) -->
@@ -1284,6 +1332,261 @@ async function sfCriar(){
   </div>
 </div>
 
+<!-- ─── Pedido médico do exame agendado (17/12/2026) ─────────────────────────────────────────────── -->
+<!-- A recepção marca qual foto/PDF da conversa é o pedido e para que dia. O CRM guarda; a Fila mostra em "Próximos";
+     de manhã o chip XR Staff manda ao grupo; no dia, cruza com a ficha do CFAZ e anexa sozinho. -->
+<div class="modal-overlay" id="pedidoModal" onclick="if(event.target===this)fecharPedido()">
+  <div class="modal" style="max-width:560px">
+    <h2 id="pdTitulo">Pedido do exame</h2>
+    <div class="ag-aviso" id="pdAviso"></div>
+    <div id="pdArquivos" class="pd-grid"></div>
+    <div style="display:flex;gap:10px">
+      <div style="flex:1.4;min-width:0"><label>Pet</label><input type="text" id="pdPet" placeholder="Nome do animal" maxlength="80"></div>
+      <div style="flex:1;min-width:0"><label>Exame</label><select id="pdTipo"><option value="">—</option><option>TC</option><option>RM</option><option>TC+RM</option><option>Outro</option></select></div>
+    </div>
+    <div style="display:flex;gap:10px">
+      <div style="flex:1;min-width:0"><label>Dia do exame</label><input type="date" id="pdData"></div>
+      <div style="flex:1;min-width:0"><label>Hora</label><input type="time" id="pdHora"></div>
+    </div>
+    <label>Observação para a equipe (opcional)</label><input type="text" id="pdObs" placeholder="ex.: sedação, contraste, pré-anestésico pendente" maxlength="300">
+    <div class="modal-actions">
+      <button class="btn btn-ghost" onclick="fecharPedido()">Agora não</button>
+      <button class="btn btn-primary" id="pdSalvar" onclick="pedidoSalvar()">Marcar pedido</button>
+    </div>
+  </div>
+</div>
+<div class="modal-overlay" id="pedidosCfgModal" onclick="if(event.target===this)this.classList.remove('show')">
+  <div class="modal">
+    <h2>Envio dos pedidos do dia ao grupo</h2>
+    <div class="ag-aviso" id="pcAviso"></div>
+    <div id="pcChip" style="font-size:12.5px;color:var(--text-muted);margin-top:6px"></div>
+    <label>Chip que envia</label>
+    <select id="pcChipSel" onchange="pedidosCfgTrocarChip()"><option value="xr-staff">XR Staff (31) 98374-6380</option><option value="xr-whatsapp">Recepção (chip do CRM)</option></select>
+    <label>Grupo do WhatsApp (o chip escolhido precisa estar no grupo)</label>
+    <select id="pcGrupo"><option value="">carregando grupos…</option></select>
+    <div style="display:flex;gap:10px;align-items:flex-end">
+      <div style="flex:1"><label>Hora do envio</label><input type="time" id="pcHora" value="07:30"></div>
+      <div style="flex:1"><label>Envio automático</label><select id="pcAtivo"><option value="0">Desligado</option><option value="1">Ligado</option></select></div>
+    </div>
+    <div style="font-size:12px;color:var(--text-muted);margin-top:8px;line-height:1.4">Vai uma mensagem com a lista do dia e, em seguida, o arquivo de cada pedido (um por vez, 20 a 45 s entre eles). Exame na agenda do CFAZ sem pedido marcado entra na lista como aviso.</div>
+    <div id="pcUltimo" style="font-size:12.5px;color:var(--text-muted);margin-top:12px"></div>
+    <div class="modal-actions">
+      <button class="btn btn-ghost" onclick="pedidosEnviarAgora()" id="pcAgora" title="Manda agora ao grupo os pedidos de hoje">Enviar agora</button>
+      <button class="btn btn-primary" onclick="pedidosCfgSalvar()">Salvar</button>
+    </div>
+  </div>
+</div>
+<script>
+// ─── Pedido médico do exame agendado (17/12/2026) ───────────────────────────────────────────────
+let pdCtx = null;   // { contatoId, editId, arquivos[], sel (msg_id escolhido), eventoId }
+function pdDdmm(iso) { return String(iso || '').slice(8, 10) + '/' + String(iso || '').slice(5, 7); }
+function pdArquivoServe(m) { return !!(m && m.media_path && (m.tipo === 'image' || (m.tipo === 'document' && /\.(pdf|jpe?g|png|webp)$/i.test(m.media_path)))); }
+function pdTipoDeExames(ex) { const s = (ex || []).join(' ').toLowerCase(); const tc = /tomograf|\btc\b|mielo/.test(s), rm = /resson|\brm\b/.test(s); return tc && rm ? 'TC+RM' : tc ? 'TC' : rm ? 'RM' : ''; }
+
+// Abre "Qual é o pedido do exame?" para a conversa aberta. msgId = arquivo já escolhido (botão na mensagem);
+// pre = dia/hora/tipo vindos da marcação que acabou de ser criada no CFAZ.
+async function abrirMarcarPedido(msgId, pre) {
+  if (!currentChatContato) return;
+  const c = currentChatContato;
+  try {
+    const r = await api('GET', '/api/contato/' + c.id + '/pedidos/arquivos');
+    const arquivos = r.arquivos || [];
+    if (!arquivos.length) { toast('Esta conversa ainda não tem foto nem PDF que sirva de pedido. Quando o tutor mandar, use o botão direito na mensagem.', 'err'); return; }
+    const s = Object.assign({}, r.sugestao || {}, pre || {});
+    let sel = msgId ? arquivos.find(a => String(a.msg_id) === String(msgId)) : null;
+    if (!sel) { const livres = arquivos.filter(a => !a.ja_marcado); sel = livres.find(a => a.eh_pedido_lido) || (livres.length === 1 ? livres[0] : null); }
+    pdCtx = { contatoId: c.id, editId: null, arquivos, sel: sel ? sel.msg_id : null, eventoId: s.evento_id || null };
+    document.getElementById('pdTitulo').textContent = 'Qual é o pedido do exame?';
+    document.getElementById('pdAviso').textContent = s.titulo ? 'Marcação no CFAZ: ' + s.titulo + ' em ' + pdDdmm(s.data_exame) + (s.hora ? ' às ' + s.hora : '') + '. Clique no arquivo que é o pedido do veterinário.' : 'Clique no arquivo que é o pedido do veterinário e confira o dia do exame.';
+    document.getElementById('pdPet').value = s.pet || c.pet_nome || (sel && sel.leitura && sel.leitura.pet) || '';
+    document.getElementById('pdTipo').value = s.tipo || (sel && sel.leitura ? pdTipoDeExames(sel.leitura.exames) : '') || '';
+    document.getElementById('pdData').value = s.data_exame || '';
+    document.getElementById('pdHora').value = s.hora || '';
+    document.getElementById('pdObs').value = '';
+    pdDesenharArquivos();
+    document.getElementById('pdSalvar').textContent = 'Marcar pedido';
+    document.getElementById('pdSalvar').disabled = false;
+    document.getElementById('pedidoModal').classList.add('show');
+  } catch (e) { toast('Não consegui abrir: ' + e.message, 'err'); }
+}
+function pdDesenharArquivos() {
+  const box = document.getElementById('pdArquivos');
+  if (!pdCtx || pdCtx.editId) { box.innerHTML = ''; box.style.display = 'none'; return; }
+  box.style.display = '';
+  box.innerHTML = pdCtx.arquivos.map(a => {
+    const on = String(a.msg_id) === String(pdCtx.sel);
+    const mini = a.eh_pdf ? '<div class="pd-pdf">PDF</div>' : '<img src="' + esc(a.url) + '" alt="" loading="lazy">';
+    const rot = a.eh_pedido_lido ? '📋 pedido (lido pela IA)' : (a.leitura && a.leitura.resumo ? esc(a.leitura.resumo.slice(0, 40)) : (a.nome ? esc(a.nome.slice(0, 40)) : (a.eh_pdf ? 'PDF' : 'Foto')));
+    const quando = String(a.created_at || '').slice(8, 10) + '/' + String(a.created_at || '').slice(5, 7);
+    return '<div class="pd-arq' + (on ? ' on' : '') + (a.ja_marcado ? ' ja' : '') + '" onclick="pdEscolher(' + a.msg_id + ')" title="' + (a.ja_marcado ? 'Já marcado como pedido do exame de ' + pdDdmm(a.ja_marcado.data_exame) : 'Clique para escolher este arquivo') + '">' + mini +
+      '<div class="pd-arq-rot">' + rot + '</div><div class="pd-arq-q">' + (a.direcao === 'in' ? 'cliente' : 'XR') + ' · ' + quando + (a.ja_marcado ? ' · ✓ marcado' : '') + '</div>' +
+      '<button class="pd-ver" onclick="event.stopPropagation();abrirVisor(\'' + esc(a.url) + '\',\'' + (a.eh_pdf ? 'pdf' : 'image') + '\',\'Arquivo da conversa\')" title="Ver em tamanho maior">🔍</button></div>';
+  }).join('');
+}
+function pdEscolher(msgId) {
+  if (!pdCtx) return;
+  pdCtx.sel = msgId;
+  const a = pdCtx.arquivos.find(x => String(x.msg_id) === String(msgId));
+  if (a && a.leitura) {
+    if (!document.getElementById('pdPet').value && a.leitura.pet) document.getElementById('pdPet').value = a.leitura.pet;
+    if (!document.getElementById('pdTipo').value) document.getElementById('pdTipo').value = pdTipoDeExames(a.leitura.exames);
+  }
+  pdDesenharArquivos();
+}
+function fecharPedido() { document.getElementById('pedidoModal').classList.remove('show'); pdCtx = null; }
+async function pedidoSalvar() {
+  if (!pdCtx) return;
+  const corpo = { pet: document.getElementById('pdPet').value.trim(), tipo: document.getElementById('pdTipo').value, data_exame: document.getElementById('pdData').value, hora: document.getElementById('pdHora').value, obs: document.getElementById('pdObs').value.trim() };
+  const aviso = document.getElementById('pdAviso');
+  if (!corpo.data_exame) { aviso.textContent = 'Preencha o dia do exame.'; return; }
+  const btn = document.getElementById('pdSalvar'); btn.disabled = true;
+  try {
+    if (pdCtx.editId) { await api('PUT', '/api/pedidos/' + pdCtx.editId, corpo); toast('Pedido atualizado'); }
+    else {
+      if (!pdCtx.sel) { aviso.textContent = 'Clique no arquivo que é o pedido.'; btn.disabled = false; return; }
+      corpo.msg_id = pdCtx.sel; corpo.evento_id = pdCtx.eventoId || null;
+      const r = await api('POST', '/api/contato/' + pdCtx.contatoId + '/pedidos', corpo);
+      toast('Pedido de ' + (r.pet || 'exame') + ' guardado para ' + pdDdmm(r.data_exame) + (r.hora ? ' às ' + r.hora : '') + '. A equipe já vê na Fila.');
+    }
+    fecharPedido();
+    if (currentChatContato) { try { await recarregarChat('auto', true); } catch (e) {} }
+    if (currentTab === 'pedidos') loadPedidos();
+  } catch (e) { aviso.textContent = 'Não foi salvo: ' + e.message; }
+  btn.disabled = false;
+}
+async function pedidoEditar(id) {
+  try {
+    let p = null;
+    if (currentChatContato) { try { const r = await api('GET', '/api/contato/' + currentChatContato.id + '/pedidos'); p = (r.pedidos || []).find(x => x.id === id) || null; } catch (e) {} }
+    if (!p && pdLista) { for (const d of pdLista.dias) for (const i of d.itens) if (i.pedido && i.pedido.id === id) p = i.pedido; for (const a of (pdLista.atrasados || [])) if (a.id === id) p = a; }
+    if (!p) { toast('Pedido não encontrado', 'err'); return; }
+    pdCtx = { contatoId: p.contato_id, editId: id, arquivos: [], sel: null };
+    document.getElementById('pdTitulo').textContent = 'Alterar o pedido de ' + (p.pet || 'exame');
+    document.getElementById('pdAviso').textContent = p.status === 'anexado' ? 'Já anexado no pedido ' + p.cfaz_request_id + ' do CFAZ. Mudar aqui não mexe no CFAZ.' : '';
+    document.getElementById('pdPet').value = p.pet || ''; document.getElementById('pdTipo').value = p.tipo || '';
+    document.getElementById('pdData').value = p.data_exame || ''; document.getElementById('pdHora').value = p.hora || ''; document.getElementById('pdObs').value = p.obs || '';
+    pdDesenharArquivos();
+    document.getElementById('pdSalvar').textContent = 'Salvar';
+    document.getElementById('pdSalvar').disabled = false;
+    document.getElementById('pedidoModal').classList.add('show');
+  } catch (e) { toast('Erro: ' + e.message, 'err'); }
+}
+async function pedidoCancelar(id) {
+  if (!confirm('Desfazer a marcação deste pedido? O arquivo continua na conversa e nada é apagado no CFAZ.')) return;
+  try {
+    await api('DELETE', '/api/pedidos/' + id);
+    toast('Marcação desfeita');
+    if (currentChatContato) { try { await recarregarChat('auto', true); } catch (e) {} }
+    if (currentTab === 'pedidos') loadPedidos();
+  } catch (e) { toast('Erro: ' + e.message, 'err'); }
+}
+function contextPedido() { const id = contextMsgId; hideMsgContextMenu(); if (id) abrirMarcarPedido(Number(id)); }
+// Depois de criar a marcação no CFAZ pela conversa: se houver foto/PDF, já pergunta qual é o pedido.
+async function pedidoAposAgenda(contatoId, data, linhas) {
+  try {
+    if (!currentChatContato || currentChatContato.id !== contatoId) return;
+    const r = await api('GET', '/api/contato/' + contatoId + '/pedidos');
+    if ((r.pedidos || []).some(p => p.data_exame === data)) return;   // já tem pedido para esse dia
+    const principal = (linhas || []).find(l => l.cal === 2713 || l.cal === 2731) || (linhas || [])[0] || {};
+    const tipos = [...new Set((linhas || []).map(l => l.cal === 2713 ? 'TC' : l.cal === 2731 ? 'RM' : '').filter(Boolean))];
+    await abrirMarcarPedido(null, { data_exame: data, hora: principal.hora || '', tipo: tipos.join('+'), evento_id: principal.evento_id || null, titulo: principal.titulo || '' });
+  } catch (e) {}
+}
+
+// ─── Aba Pedidos: próximos dias (agenda TC/RM do CFAZ + pedidos marcados) ───────────────────────
+let pdLista = null, pdTimer = null, pdCfg = null;
+async function loadPedidos() {
+  try {
+    const r = await api('GET', '/api/pedidos/proximos?dias=14');
+    pdLista = r; renderPedidos(r);
+    api('GET', '/api/pedidos/config').then(c => { pdCfg = c; pdCfgResumo(); }).catch(() => {});
+    if (pdTimer) clearInterval(pdTimer);
+    pdTimer = setInterval(() => { if (currentTab !== 'pedidos') { clearInterval(pdTimer); pdTimer = null; return; } loadPedidos(); }, 60000);
+  } catch (e) { toast('Erro: ' + e.message, 'err'); }
+}
+function pdCfgResumo() {
+  const el = document.getElementById('pdCfgResumo'); if (!el || !pdCfg) return;
+  el.textContent = pdCfg.ativo && pdCfg.grupo_jid
+    ? 'Envio ao grupo "' + pdCfg.grupo_nome + '" às ' + pdCfg.hora + (pdCfg.ultimo_disparo_dia ? ' · último envio: ' + pdDdmm(pdCfg.ultimo_disparo_dia) : '')
+    : 'Envio matinal ao grupo desligado (⚙️ Envio ao grupo).';
+}
+function pdStatusChip(p) {
+  if (!p) return '<span class="pd-chip ruim">⚠ sem pedido</span>';
+  if (p.status === 'anexado') return '<span class="pd-chip ok" title="Anexado no pedido ' + esc(p.cfaz_request_id) + ' do CFAZ (' + esc(p.anexo_origem || '') + ')">✓ no CFAZ</span>';
+  if (p.anexo_erro) return '<span class="pd-chip ruim" title="' + esc(p.anexo_erro) + '">erro no anexo</span>';
+  return '<span class="pd-chip" title="O arquivo sobe para o CFAZ sozinho quando a ficha for criada no dia">guardado</span>';
+}
+function pdLinha(i) {
+  const p = i.pedido;
+  const tipo = i.tipo || (p && p.tipo) || '';
+  const tipoHtml = tipo ? '<span class="pd-tipo ' + (/RM/.test(tipo) && !/TC/.test(tipo) ? 'rm' : 'tc') + '">' + esc(tipo) + '</span>' : '';
+  const nome = p ? esc(p.pet || '?') : esc(i.titulo || '—');
+  const sub = p ? [p.tutor || p.contato_nome || '', (i.titulo && !i.sem_evento) ? i.titulo : '', i.descricao || '', p.obs || ''].filter(Boolean).map(esc).join(' · ') : esc(i.descricao || '');
+  const btns = p
+    ? '<button class="pd-btn" onclick="abrirVisor(\'' + esc(p.url) + '\',\'' + (p.eh_pdf ? 'pdf' : 'image') + '\',\'Pedido de ' + esc(p.pet || '') + '\')" title="Ver o pedido">📎 Ver</button>' +
+      '<button class="pd-btn" onclick="pedidoEditar(' + p.id + ')" title="Alterar dia, hora ou tipo">✏️</button>' +
+      '<button class="pd-btn" onclick="switchTab(\'conversas\');openConversaChat(' + p.contato_id + ')" title="Abrir a conversa">💬</button>' +
+      '<button class="pd-btn" onclick="pedidoCancelar(' + p.id + ')" title="Desfazer a marcação">✖</button>'
+    : (i.contato_id ? '<button class="pd-btn" onclick="switchTab(\'conversas\');openConversaChat(' + i.contato_id + ')" title="Abrir a conversa deste telefone para marcar o pedido">💬 Marcar pedido</button>' : '<span class="pd-sem">sem conversa no CRM</span>');
+  return '<div class="pd-item' + (p ? '' : ' falta') + '"><div class="pd-hora">' + esc(i.hora || '--:--') + '</div>' + tipoHtml +
+    '<div class="pd-nome"><div>' + nome + (p && i.sem_evento ? ' <small title="Não achei esta marcação na agenda de TC/RM do CFAZ">(fora da agenda TC/RM)</small>' : '') + '</div><div class="pd-sub">' + sub + '</div></div>' +
+    pdStatusChip(p) + '<div class="pd-btns">' + btns + '</div></div>';
+}
+function renderPedidos(r) {
+  const el = document.getElementById('pdDias');
+  document.getElementById('pdSub').textContent = r.resumo.exames + ' exame' + (r.resumo.exames === 1 ? '' : 's') + ' de TC/RM na agenda até ' + pdDdmm(r.ate) + ' · ' + r.resumo.com_pedido + ' com pedido · ' + r.resumo.sem_pedido + ' sem pedido' + (r.aviso ? ' · ' + r.aviso : '');
+  let html = '';
+  if (r.atrasados && r.atrasados.length) html += '<div class="pd-dia atraso"><div class="pd-dia-h">⚠️ Exame já passou e o pedido não foi anexado: acerte o dia (✏️) ou desfaça (✖)</div>' + r.atrasados.map(p => pdLinha({ hora: p.hora, tipo: p.tipo, titulo: '', descricao: pdDdmm(p.data_exame), pedido: p, sem_evento: true })).join('') + '</div>';
+  if (!r.dias.length) html += '<div class="empty"><div class="emoji">📋</div>Nenhum exame de TC/RM na agenda nem pedido marcado nos próximos dias.</div>';
+  for (const d of r.dias) html += '<div class="pd-dia"><div class="pd-dia-h">' + esc(d.rotulo) + '<span>' + d.itens.filter(i => i.pedido).length + '/' + d.itens.length + ' com pedido</span></div>' + d.itens.map(pdLinha).join('') + '</div>';
+  el.innerHTML = html;
+}
+async function pedidosCfgAbrir() {
+  document.getElementById('pedidosCfgModal').classList.add('show');
+  document.getElementById('pcAviso').textContent = '';
+  try {
+    const c = await api('GET', '/api/pedidos/config'); pdCfg = c;
+    document.getElementById('pcHora').value = c.hora || '07:30'; document.getElementById('pcAtivo').value = c.ativo ? '1' : '0';
+    document.getElementById('pcChipSel').value = c.instancia || 'xr-staff';
+    document.getElementById('pcChip').textContent = c.chip ? ('Chip ' + ((c.chips || {})[c.instancia] || c.instancia) + ': ' + (c.chip.estado === 'open' ? 'conectado' : c.chip.estado) + (c.chip.numero ? ' · ' + c.chip.numero : '')) : '';
+    const u = c.ultimo_resumo;
+    document.getElementById('pcUltimo').textContent = c.ultimo_disparo_em ? 'Último envio: ' + c.ultimo_disparo_em + (u ? ' · ' + (u.enviados || []).length + ' arquivo(s)' + ((u.erros || []).length ? ' · erros: ' + u.erros.join(' | ') : '') : '') : 'Nenhum envio feito ainda.';
+    const sel = document.getElementById('pcGrupo'); sel.innerHTML = '<option value="">carregando grupos…</option>';
+    try {
+      const g = await api('GET', '/api/pedidos/grupos');
+      sel.innerHTML = '<option value="">— escolher grupo —</option>' + g.grupos.map(x => '<option value="' + esc(x.id) + '" data-nome="' + esc(x.nome) + '"' + (x.id === c.grupo_jid ? ' selected' : '') + '>' + esc(x.nome) + (x.membros ? ' (' + x.membros + ')' : '') + '</option>').join('');
+      if (c.grupo_jid && !g.grupos.some(x => x.id === c.grupo_jid)) sel.innerHTML += '<option value="' + esc(c.grupo_jid) + '" data-nome="' + esc(c.grupo_nome) + '" selected>' + esc(c.grupo_nome || c.grupo_jid) + ' (o chip não está mais neste grupo?)</option>';
+    } catch (e) {
+      sel.innerHTML = '<option value="' + esc(c.grupo_jid || '') + '" data-nome="' + esc(c.grupo_nome || '') + '">' + esc(c.grupo_nome || '(sem grupo)') + '</option>';
+      document.getElementById('pcAviso').textContent = 'Não consegui listar os grupos: ' + e.message;
+    }
+  } catch (e) { document.getElementById('pcAviso').textContent = 'Erro: ' + e.message; }
+}
+async function pedidosCfgTrocarChip() {
+  // troca o chip: grava já (o grupo zera, porque a lista de grupos é de cada chip) e recarrega a lista
+  try { await api('POST', '/api/pedidos/config', { instancia: document.getElementById('pcChipSel').value }); await pedidosCfgAbrir(); }
+  catch (e) { document.getElementById('pcAviso').textContent = 'Não troquei o chip: ' + e.message; }
+}
+async function pedidosCfgSalvar() {
+  const sel = document.getElementById('pcGrupo'); const opt = sel.options[sel.selectedIndex];
+  try {
+    pdCfg = await api('POST', '/api/pedidos/config', { instancia: document.getElementById('pcChipSel').value, grupo_jid: sel.value, grupo_nome: opt ? (opt.dataset.nome || opt.textContent) : '', hora: document.getElementById('pcHora').value, ativo: document.getElementById('pcAtivo').value === '1' });
+    toast('Configuração salva'); document.getElementById('pedidosCfgModal').classList.remove('show'); pdCfgResumo();
+  } catch (e) { document.getElementById('pcAviso').textContent = 'Não salvou: ' + e.message; }
+}
+async function pedidosEnviarAgora() {
+  const sel = document.getElementById('pcGrupo');
+  if (!sel.value) { document.getElementById('pcAviso').textContent = 'Escolha e salve o grupo antes.'; return; }
+  if (!confirm('Enviar AGORA ao grupo os pedidos de hoje? Vai a lista e depois um arquivo por vez (20 a 45 s entre eles).')) return;
+  const b = document.getElementById('pcAgora'); b.disabled = true; b.textContent = 'Enviando…';
+  try {
+    const r = await api('POST', '/api/pedidos/disparo', {});
+    document.getElementById('pcAviso').textContent = r.iniciado ? 'Envio iniciado: lista + ' + r.total + ' arquivo(s). O resultado aparece em "Último envio" (reabra esta janela).' : (r.mensagem || 'ok');
+  } catch (e) { document.getElementById('pcAviso').textContent = 'Não enviou: ' + e.message; }
+  b.disabled = false; b.textContent = 'Enviar agora';
+}
+</script>
+
 <!-- Prévia de arquivo antes de enviar (colar, arrastar ou escolher no clipe) -->
 <div class="modal-overlay" id="anexoModal" onclick="if(event.target===this)fecharAnexo()">
   <div class="modal">
@@ -1317,6 +1620,7 @@ async function sfCriar(){
   <div class="msg-context-item" onclick="contextForward()">&#x21AA;&#xFE0F; Encaminhar</div>
   <div class="msg-context-item" id="ctxSelecionar" onclick="contextSelecionar()">&#x2611;&#xFE0F; Selecionar várias</div>
   <div class="msg-context-item" id="ctxFixar" onclick="contextFixar()">&#x1F4CC; Fixar</div>
+  <div class="msg-context-item" id="ctxPedido" onclick="contextPedido()">&#x1F4CB; Marcar como pedido do exame</div>
   <div class="msg-context-item" onclick="contextCopy()">&#x1F4CB; Copiar texto</div>
   <div class="msg-context-item danger" onclick="contextDelete()">&#x1F5D1;&#xFE0F; Apagar</div>
 </div>
@@ -2465,12 +2769,14 @@ function switchTab(tab, abaId) {
   document.getElementById('tabConversas').style.display = tab === 'conversas' ? '' : 'none';
   document.getElementById('tabFollowup').style.display = tab === 'followup' ? '' : 'none';
   document.getElementById('tabMetricas').style.display = tab === 'metricas' ? '' : 'none';
+  document.getElementById('tabPedidos').style.display = tab === 'pedidos' ? '' : 'none';
   document.getElementById('tabKanban').style.display = tab === 'kanban' ? '' : 'none';
   document.getElementById('tabGrupos').style.display = tab === 'grupos' ? '' : 'none';
   document.getElementById('tabCustom').style.display = tab === 'custom' ? '' : 'none';
   if (tab === 'conversas') loadConversas();
   if (tab === 'followup') loadFollowup();
   if (tab === 'metricas') loadMetricasVendas(mvDias);
+  if (tab === 'pedidos') loadPedidos();
   if (tab === 'kanban') loadBoard();
   if (tab === 'grupos') loadGrupos();
   if (tab === 'custom') { currentCustomAba = abaId; loadCustomTab(abaId); }
@@ -2877,6 +3183,9 @@ function showMsgContextMenu(msgEl, x, y) {
   const ctxE = document.getElementById('ctxEditar');
   if (ctxE) ctxE.style.display = (msgEl.closest('#chatMessagesArea') && currentChatContato && podeEditar(mensagensDoChat().find(x => String(x.id) === String(msgEl.dataset.msgId)))) ? '' : 'none';
   menuDaMensagemNoGrupo(msgEl);
+  // "Marcar como pedido do exame" só em foto ou PDF da conversa aberta (17/12/2026)
+  const ctxP = document.getElementById('ctxPedido');
+  if (ctxP) ctxP.style.display = (msgEl.closest('#chatMessagesArea') && currentChatContato && (contextMsgTipo === 'image' || (contextMsgTipo === 'document' && /\.(pdf|jpe?g|png|webp)$/i.test(contextMsgMedia || '')))) ? '' : 'none';
   const menuW = 220, menuH = 385;
   let left = x, top = y;
   if (left + menuW > window.innerWidth) left = window.innerWidth - menuW - 10;
@@ -3277,6 +3586,7 @@ function renderConversaChat(rolar, chegouDoCliente) {
     '<div class="ch-actions">' +
       '<a href="https://wa.me/' + c.telefone + '" target="_blank" class="wa-link" style="font-size:14px">WhatsApp</a>' +
       '<button class="btn btn-ghost btn-sm" onclick="abrirAgendaCfaz(null)" title="Criar uma marcação na agenda do CFAZ" style="font-size:12px;padding:4px 8px">&#x1F4C5; Agenda</button>' +
+      '<button class="btn btn-ghost btn-sm" onclick="abrirMarcarPedido(null)" title="Guardar o pedido do veterinário (foto ou PDF da conversa) para o exame agendado: a equipe vê na Fila e ele vai ao grupo de manhã" style="font-size:12px;padding:4px 8px">&#x1F4CB; Pedido</button>' +
       '<button class="btn btn-ghost btn-sm" onclick="abrirLinkSafra()" title="Gerar link de pagamento do Banco Safra e mandar nesta conversa" style="font-size:12px;padding:4px 8px">&#x1F4B3; Link Safra</button>' +
       botaoAthena(c) +
       '<button class="btn btn-ghost btn-sm ch-fixar' + (c.pinado ? ' ativo' : '') + '" id="btnFixar" onclick="fixarConversaAberta()" title="' + (c.pinado ? 'Conversa fixada no topo da lista. Clique para desafixar.' : 'Fixar esta conversa no topo da lista') + '" style="font-size:12px;padding:4px 8px">&#x1F4CC; ' + (c.pinado ? 'Fixada' : 'Fixar') + '</button>' +
@@ -4240,6 +4550,11 @@ function renderMessagesInto(area, mensagens, opts) {
         extra += '<button class="msg-agenda" onclick="abrirAgendaCfaz(' + m.id + ')">&#x1F4C5; ' + (feitas.length ? 'Marcar em outra agenda' : 'Criar na agenda do CFAZ') + '</button>';
       }
     }
+    // Pedido médico do exame (17/12/2026): foto ou PDF marcado como pedido, ou botão para marcar quando a IA leu um pedido
+    if (area.id === 'chatMessagesArea' && !opts.grupo && pdArquivoServe(m)) {
+      if (m.pedido) extra += '<div class="msg-agenda feito ' + m.direcao + '">&#x1F4CB; Pedido do exame de ' + pdDdmm(m.pedido.data_exame) + (m.pedido.hora ? ' às ' + m.pedido.hora : '') + (m.pedido.tipo ? ' · ' + esc(m.pedido.tipo) : '') + (m.pedido.status === 'anexado' ? ' · &#x2713; no CFAZ' : '') + ' · <a onclick="pedidoEditar(' + m.pedido.id + ')">alterar</a> · <a onclick="pedidoCancelar(' + m.pedido.id + ')">desfazer</a></div>';
+      else if (m.leitura && m.leitura.tipo === 'pedido_exame') extra += '<button class="msg-agenda msg-pedido ' + m.direcao + '" onclick="abrirMarcarPedido(' + m.id + ')" title="Guardar este arquivo como o pedido do exame agendado">&#x1F4CB; Este é o pedido do exame</button>';
+    }
     // Reações: as que a mensagem já tem (cliente e recepção) e, na conversa aberta, o botão de reagir ao passar o mouse
     let reac = '', temReac = false;
     if (m.reacoes) {
@@ -4563,6 +4878,7 @@ async function agendaCriar() {
   const btn = document.getElementById('agCriar');
   btn.disabled = true;
   const destino = currentChatContato.id;
+  const linhasPlanejadas = agendaLinhas.map(l => ({ cal: l.cal, hora: l.hora, titulo: l.titulo, evento_id: null })); // 17/12/2026: para marcar o pedido em seguida
   const feitas = [];
   let erro = null;
   // uma por vez; a que der certo sai do formulário, para uma nova tentativa não repetir
@@ -4579,6 +4895,7 @@ async function agendaCriar() {
         else throw e;
       }
       feitas.push((r.calendario || nomeDe(l.cal)) + ' às ' + l.hora);
+      const lp = linhasPlanejadas.find(x => x.cal === l.cal && x.hora === l.hora && !x.evento_id); if (lp) lp.evento_id = r.evento_id || null;
       agendaLinhas.shift();
     } catch (e) { erro = e; }
   }
@@ -4586,6 +4903,7 @@ async function agendaCriar() {
   if (!erro) {
     fecharAgenda();
     toast((feitas.length > 1 ? feitas.length + ' marcações criadas no CFAZ: ' : 'Marcação criada no CFAZ: ') + feitas.join(' e ') + ', ' + data.slice(8, 10) + '/' + data.slice(5, 7));
+    pedidoAposAgenda(destino, data, linhasPlanejadas);
     return;
   }
   // parou no meio: mostra o que já foi criado e deixa no formulário só o que falta

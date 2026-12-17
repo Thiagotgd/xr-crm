@@ -17,6 +17,7 @@ const propostas = require('./sombra-propostas'); // agrupamento automático de s
 const leitor = require('./leitor');
 const conexao = require('./conexao');
 const lid = require('./lid');
+const pedidosMod = require('./pedidos'); // 17/12/2026: pedido médico do exame agendado (lista, disparo ao grupo, anexo no CFAZ)
 
 const PORT = process.env.PORT || 8095;
 const EVO_BASE = process.env.EVO_BASE || 'http://172.18.0.1:8085';
@@ -900,6 +901,9 @@ function anexarAgenda(mensagens) {
   for (const m of mensagens) if (por[m.id]) m.cfaz = por[m.id].sort((a, b) => String(a.inicio).localeCompare(String(b.inicio)));
 }
 
+// 17/12/2026: pedidos médicos dos exames agendados (usa a mesma credencial e a mesma leitura da agenda do CFAZ acima)
+const pedidos = pedidosMod({ db, MEDIA_DIR, cfaz, cfazEventos, EVO_BASE, EVO_KEY, cfazToken: () => CFAZ_TOKEN });
+
 // ─── Routes ────────────────────────────────────────────────────────────────────
 // ─── Uma mensagem do WhatsApp (webhook ao vivo OU histórico da reconexão) ──────────────────────────────────────
 // 22/11/2026: o corpo do webhook virou esta função para a sincronização (conexao.js) reaproveitar tudo: contato,
@@ -1209,6 +1213,12 @@ async function handleRequest(req, res) {
 
   if (method === 'OPTIONS') return sendJSON(res, 200, {});
 
+  // Pedidos médicos dos exames agendados (pedidos.js)
+  if (pathname.startsWith('/api/pedidos') || /^\/api\/contato\/\d+\/pedidos/.test(pathname)) {
+    const tratado = await pedidos.rotas(method, pathname, urlObj, req, res, parseBody, sendJSON);
+    if (tratado !== false) return;
+  }
+
   // Serve HTML
   if (method === 'GET' && (pathname === '/' || pathname === '/crm' || pathname === '/crm/')) {
     const html = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf-8');
@@ -1348,6 +1358,7 @@ async function handleRequest(req, res) {
     }
     try { leitor.anexarLeituras(db, msgs); } catch (e) { console.error('[LEITOR] anexar:', e.message); }
     try { anexarAgenda(msgs); } catch (e) { console.error('[CFAZ] anexar:', e.message); }
+    try { pedidos.anexarPedidos(msgs); } catch (e) { console.error('[PEDIDOS] anexar:', e.message); }
     return sendJSON(res, 200, { mensagens: msgs, tem_mais: temMais });
   }
 
@@ -1379,7 +1390,8 @@ async function handleRequest(req, res) {
     // Foto ou PDF do cliente já lido pela IA (pedido do veterinário etc.): a leitura vai junto da mensagem.
     try { leitor.anexarLeituras(db, contato.mensagens); } catch (e) { console.error('[LEITOR] anexar:', e.message); }
     try { anexarAgenda(contato.mensagens); } catch (e) { console.error('[CFAZ] anexar:', e.message); }
-    contato.etiquetas = db.prepare('SELECT e.* FROM etiquetas e JOIN contato_etiquetas ce ON ce.etiqueta_id = e.id WHERE ce.contato_id = ?').all(id);
+    try { pedidos.anexarPedidos(contato.mensagens); } catch (e) { console.error('[PEDIDOS] anexar:', e.message); }
+    contato.etiquetas =db.prepare('SELECT e.* FROM etiquetas e JOIN contato_etiquetas ce ON ce.etiqueta_id = e.id WHERE ce.contato_id = ?').all(id);
     // 11/11/2026: a tela atualiza a conversa aberta a cada 5 s. Quando a aba do CRM está em segundo plano ela
     // manda ?visto=0, e aí NÃO se marca como lido: antes, uma conversa esquecida aberta apagava o aviso verde
     // de mensagem nova no WhatsApp sem ninguém ter lido.
@@ -2825,6 +2837,8 @@ server.listen(PORT, () => {
   try { sombra.iniciar(db); } catch (e) { console.error('[SOMBRA] iniciar:', e.message); }
   // Leitor de anexos: transcreve o pedido do veterinário enviado em foto ou PDF. Não envia nada. (LEITOR=0 desliga)
   try { leitor.iniciar(db); } catch (e) { console.error('[LEITOR] iniciar:', e.message); }
+  // Pedidos dos exames agendados: cruza com as fichas do CFAZ no dia e manda os pedidos de hoje ao grupo da equipe.
+  try { pedidos.iniciar(); } catch (e) { console.error('[PEDIDOS] iniciar:', e.message); }
   // A cada 5 min: encerra desistências/luto e recalcula os níveis 🔴🟡⚪.
   followup.iniciarVigia(db, {
     intervaloMs: 5 * 60 * 1000,
