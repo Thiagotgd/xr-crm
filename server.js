@@ -2720,7 +2720,7 @@ async function handleRequest(req, res) {
     const body = await parseBody(req);
     const pend = propostas.perguntasPendentes(db);
     if (!pend.length || !String(body.texto || '').trim()) return sendJSON(res, 200, { ok: false, nada: true });
-    propostas.responder(db, String(body.texto), body.por).catch(e => console.error('[PROPOSTAS] responder:', e.message));
+    propostas.responder(db, String(body.texto), body.por, { forte: body.forte !== false }).catch(e => console.error('[PROPOSTAS] responder:', e.message));
     return sendJSON(res, 200, { ok: true, recebido: true, perguntas: pend.length, teste: pend.every(q => q.teste) });
   }
   if (method === 'GET' && pathname === '/api/sombra/propostas') {

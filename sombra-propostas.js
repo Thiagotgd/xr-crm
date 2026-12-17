@@ -215,6 +215,7 @@ Para CADA pergunta devolva um item com:
 
 Regras:
 - "sim" = vale o que a pergunta propunha; "não" = o contrário, quando isso faz sentido como regra; na dúvida, "sem_regra".
+- "sem_regra" SÓ quando a direção claramente respondeu àquela pergunta. Texto sobre outro assunto (contas, boletos, e-mail, encaminhar algo a alguém, pedido a outra pessoa, conversa solta) NÃO responde a pergunta: use "nao_respondida"; se nenhuma pergunta for respondida, devolva {"nao_e_resposta": true}.
 - Não invente nada além do que a resposta diz. Não mude valores nem prazos que a resposta não cite. Se a resposta mandar dizer algo ao cliente (ex.: "fala que vamos entrar em contato"), ponha esse texto na regra.
 - Uma regra que contraria uma linha marcada com "(Thiago, dd/mm/aaaa)" só entra com "substitui" apontando essa linha (a direção está mudando a própria decisão).
 - Nunca escreva nome de pessoa, de animal, telefone ou e-mail.
@@ -243,6 +244,13 @@ async function responder(db, texto, por, opts = {}) {
   if (j.nao_e_resposta || !Array.isArray(j.itens)) {
     await enviarFn({ chat_id: chat, text: `Não entendi isso como resposta às ${pend.length} pergunta${pend.length === 1 ? '' : 's'} pendente${pend.length === 1 ? '' : 's'}. Responda pelo número, ex.: "1 sim, 2 não".` });
     return { ok: true, nao_e_resposta: true };
+  }
+  // Texto "fraco" (não é reply às perguntas nem começa por número) só vale como resposta se a IA tirar uma REGRA dele.
+  // Evita o caso de 17/12/2026: pedido sobre contas no chat errado virou "sem regra" e deu baixa na pergunta pendente.
+  const forte = opts.forte !== false;
+  if (!forte && !j.itens.some(x => x && x.decisao === 'regra')) {
+    await enviarFn({ chat_id: chat, text: `Não entendi isso como resposta às ${pend.length} pergunta${pend.length === 1 ? '' : 's'} pendente${pend.length === 1 ? '' : 's'}:\n${pend.map(q => `${q.numero}. ${corta(q.texto, 120)}`).join('\n')}\n\nSe for resposta, cite a mensagem das perguntas ou comece pelo número, ex.: "1 sim". Nada foi marcado.` });
+    return { ok: true, nao_e_resposta: true, fraco: true };
   }
   const titulosSecoes = secoes(baseTexto);
   const agora = sql(new Date());
