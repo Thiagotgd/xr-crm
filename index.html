@@ -1516,7 +1516,8 @@ async function pedidoAposAgenda(contatoId, data, linhas) {
     if (!currentChatContato || currentChatContato.id !== contatoId) return;
     const r = await api('GET', '/api/contato/' + contatoId + '/pedidos');
     if ((r.pedidos || []).some(p => p.data_exame === data)) return;   // já tem pedido para esse dia
-    const principal = (linhas || []).find(l => l.cal === 2713 || l.cal === 2731) || (linhas || [])[0] || {};
+    const principal = (linhas || []).find(l => l.cal === 2713 || l.cal === 2731);
+    if (!principal) return;   // 18/12/2026: só TC/RM pede o pedido; ultrassom, RX e cardio não vão para o grupo Tomo e RM
     const tipos = [...new Set((linhas || []).map(l => l.cal === 2713 ? 'TC' : l.cal === 2731 ? 'RM' : '').filter(Boolean))];
     await abrirMarcarPedido(null, { data_exame: data, hora: principal.hora || '', tipo: tipos.join('+'), evento_id: principal.evento_id || null, titulo: principal.titulo || '' });
   } catch (e) {}
@@ -4583,7 +4584,7 @@ function renderMessagesInto(area, mensagens, opts) {
     }
     // Pedido médico do exame (17/12/2026): foto ou PDF marcado como pedido, ou botão para marcar quando a IA leu um pedido
     if (area.id === 'chatMessagesArea' && !opts.grupo && pdArquivoServe(m)) {
-      if (m.pedido) extra += '<div class="msg-agenda feito ' + m.direcao + '">&#x1F4CB; Pedido do exame de ' + pdDdmm(m.pedido.data_exame) + (m.pedido.hora ? ' às ' + m.pedido.hora : '') + (m.pedido.tipo ? ' · ' + esc(m.pedido.tipo) : '') + (m.pedido.irmaos > 1 ? ' · ' + m.pedido.irmaos + ' arquivos' : '') + (m.pedido.status === 'anexado' ? ' · &#x2713; no CFAZ' : '') + ' · <a onclick="pedidoEditar(' + m.pedido.id + ')">alterar</a> · <a onclick="pedidoCancelar(' + m.pedido.id + ')">desfazer</a>' + (m.pedido.alerta ? '<br>&#x26A0;&#xFE0F; ' + esc(m.pedido.alerta) + ' <a class="pd-conf" onclick="pedidoConferir(' + m.pedido.id + ')">conferido</a>' : '') + '</div>';
+      if (m.pedido) extra += '<div class="msg-agenda feito ' + m.direcao + '">&#x1F4CB; Pedido do exame de ' + pdDdmm(m.pedido.data_exame) + (m.pedido.hora ? ' às ' + m.pedido.hora : '') + (m.pedido.fora_grupo ? ' · não é TC/RM: fica fora do grupo e do CFAZ' : '') + (m.pedido.tipo && !m.pedido.fora_grupo ? ' · ' + esc(m.pedido.tipo) : '') + (m.pedido.irmaos > 1 ? ' · ' + m.pedido.irmaos + ' arquivos' : '') + (m.pedido.status === 'anexado' ? ' · &#x2713; no CFAZ' : '') + ' · <a onclick="pedidoEditar(' + m.pedido.id + ')">alterar</a> · <a onclick="pedidoCancelar(' + m.pedido.id + ')">desfazer</a>' + (m.pedido.alerta ? '<br>&#x26A0;&#xFE0F; ' + esc(m.pedido.alerta) + ' <a class="pd-conf" onclick="pedidoConferir(' + m.pedido.id + ')">conferido</a>' : '') + '</div>';
       else if (m.pedido_outro) extra += '<div class="msg-agenda msg-pedido-outro ' + m.direcao + '">&#x26A0;&#xFE0F; Outro pedido deste paciente (exame de ' + pdDdmm(m.pedido_outro.data_exame) + '): <a onclick="pedidoOutro(' + m.id + ',' + m.pedido_outro.pedido_id + ',\'junto\')">vale também</a> · <a onclick="pedidoOutro(' + m.id + ',' + m.pedido_outro.pedido_id + ',\'substitui\')">substitui o anterior</a> · <a onclick="pedidoOutro(' + m.id + ',' + m.pedido_outro.pedido_id + ',\'nao\')">não é pedido</a></div>';
       else if (m.leitura && m.leitura.tipo === 'pedido_exame') extra += '<button class="msg-agenda msg-pedido ' + m.direcao + '" onclick="abrirMarcarPedido(' + m.id + ')" title="Guardar este arquivo como o pedido do exame agendado">&#x1F4CB; Este é o pedido do exame</button>';
     }

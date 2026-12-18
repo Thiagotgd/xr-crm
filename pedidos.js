@@ -94,11 +94,14 @@ module.exports = function montar(ctx) {
     p.url = '/media/' + p.media_path;
     p.ext = extDe(p.media_path).replace('.', '');
     p.eh_pdf = p.ext === 'pdf';
+    p.fora_grupo = p.tipo === 'Outro';
     return p;
   }
   function porId(id) { return completar(db.prepare(`SELECT ${COLS} FROM pedidos_exame p LEFT JOIN contatos c ON c.id = p.contato_id WHERE p.id = ?`).get(id)); }
-  function listar(de, ate, comCancelados) {
-    const rows = db.prepare(`SELECT ${COLS} FROM pedidos_exame p LEFT JOIN contatos c ON c.id = p.contato_id WHERE p.data_exame >= ? AND p.data_exame <= ? ${comCancelados ? '' : "AND p.status != 'cancelado'"} ORDER BY p.data_exame, p.hora, p.id`).all(de, ate);
+  // 18/12/2026: pedido de outra agenda (ultrassom, RX...) fica com tipo 'Outro' e NÃO entra no grupo Tomo e RM, na Fila nem no cruzamento do CFAZ
+  // (no 1º envio real, 18/12, foram 2 pacientes de US no grupo porque a janela abria para qualquer agenda).
+  function listar(de, ate, comCancelados, comOutros) {
+    const rows = db.prepare(`SELECT ${COLS} FROM pedidos_exame p LEFT JOIN contatos c ON c.id = p.contato_id WHERE p.data_exame >= ? AND p.data_exame <= ? ${comCancelados ? '' : "AND p.status != 'cancelado'"} ${comOutros ? '' : "AND p.tipo != 'Outro'"} ORDER BY p.data_exame, p.hora, p.id`).all(de, ate);
     return rows.map(completar);
   }
   function doContato(contatoId) {
@@ -253,11 +256,17 @@ module.exports = function montar(ctx) {
       if (ev) eventoId = ev.evento_id;
     }
     const nomeArq = msg.tipo === 'document' && msg.texto && !msg.texto.startsWith('[') ? String(msg.texto).slice(0, 120) : (msg.tipo === 'image' ? 'Foto do pedido' : path.basename(msg.media_path));
+    let tipo = String(body.tipo || '').trim().slice(0, 12);
+    if (!tipo) {
+      const ag = db.prepare('SELECT calendario_id FROM agenda_cfaz WHERE contato_id = ? AND substr(inicio,1,10) = ?').all(contato.id, data);
+      const tcrm = [...new Set(ag.map(a => TIPO_DO_CAL[a.calendario_id]).filter(Boolean))];
+      tipo = tcrm.length ? tcrm.join('+') : (ag.length ? 'Outro' : '');   // só tem marcação de outra agenda (US, RX...) = fora do grupo
+    }
     const r = db.prepare(`INSERT INTO pedidos_exame (contato_id, msg_id, media_path, nome_arquivo, pet, tutor, telefone, tipo, data_exame, hora, evento_id, obs, criado_por)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
       contato.id, msg.id, msg.media_path, nomeArq,
       String(body.pet || contato.pet_nome || '').trim().slice(0, 80), String(body.tutor || contato.nome || '').trim().slice(0, 120), contato.telefone || '',
-      String(body.tipo || '').trim().slice(0, 12), data, hora, eventoId, String(body.obs || '').slice(0, 300), String(quem || '').slice(0, 60));
+      tipo, data, hora, eventoId, String(body.obs || '').slice(0, 300), String(quem || '').slice(0, 60));
     db.prepare("UPDATE pedidos_exame SET conferido = 0 WHERE contato_id = ? AND data_exame = ? AND status != 'cancelado' AND id != ?").run(contato.id, data, r.lastInsertRowid);
     proximosCache.em = 0;
     log(`pedido ${r.lastInsertRowid} marcado: ${body.pet || contato.pet_nome || '?'} ${data} ${hora} ${body.tipo || ''} (contato ${contato.id}, msg ${msg.id})`);
@@ -448,7 +457,7 @@ module.exports = function montar(ctx) {
   async function cruzarHoje(forcar) {
     if (cruzando) return ultimoCruzamento;
     const hoje = hojeSP();
-    const pendentes = db.prepare("SELECT * FROM pedidos_exame WHERE data_exame = ? AND status = 'aguardando'").all(hoje);
+    const pendentes = db.prepare("SELECT * FROM pedidos_exame WHERE data_exame = ? AND status = 'aguardando' AND tipo != 'Outro'").all(hoje);
     if (!pendentes.length) { candidatosHoje = {}; ultimoCruzamento = { em: Date.now(), erro: '', fichas: 0, pendentes: 0 }; return ultimoCruzamento; }
     const h = agoraHM();
     if (!forcar && (h < '06:30' || h > '20:30')) return ultimoCruzamento;
@@ -521,9 +530,18 @@ module.exports = function montar(ctx) {
   }
   const espera = ms => new Promise(r => setTimeout(r, ms));
   const intervalo = () => 20000 + Math.floor(Math.random() * 25000);   // 20 a 45 s entre envios (regra da casa)
+  // Formato da recepção (como ela manda à mão no grupo): "10:00 - Tomografia + Otoendoscopia", uma linha por marcação do paciente no dia.
+  const porExtenso = t => String(t || '').replace(/\bTC\b/g, 'Tomografia').replace(/\bRM\b/g, 'Ressonância').replace(/\bUS\b/g, 'Ultrassom').replace(/\s+/g, ' ').trim();
+  function horarios(p) {
+    const ag = db.prepare('SELECT inicio, titulo, calendario_nome FROM agenda_cfaz WHERE contato_id = ? AND substr(inicio,1,10) = ? ORDER BY inicio').all(p.contato_id, p.data_exame);
+    // "TC + ECG" às 09:00 já inclui o "ECG" às 09:00 da agenda dos cardiologistas: não repete
+    const unicos = ag.filter((a, i) => !ag.some((b, j) => j !== i && b.inicio === a.inicio && norm(b.titulo) !== norm(a.titulo) && norm(b.titulo).includes(norm(a.titulo))));
+    const linhas = unicos.map(a => `${String(a.inicio).slice(11, 16)} - ${porExtenso(a.titulo) || porExtenso(a.calendario_nome) || 'Exame'}`);
+    return linhas.length ? linhas : [`${p.hora || '--:--'} - ${porExtenso(p.tipo) || 'Exame'}`];
+  }
   function legenda(p, i, n) {
-    const tipo = p.tipo ? ' · *' + p.tipo + '*' : '';
-    return `${i}/${n} 🕘 ${p.hora || 'sem hora'} · *${p.pet || 'paciente'}*${tipo}${p._rot || ''}\nTutor: ${p.tutor || p.contato_nome || '—'}${p.obs ? '\n' + p.obs : ''}${p._alerta ? '\n⚠️ ' + p._alerta : ''}`;
+    return `*${p.pet || 'paciente'}* · ${p.tutor || p.contato_nome || '—'} (${i}/${n})${p._rot ? ' ·' + p._rot.replace(' · ', ' ') : ''}\n` + horarios(p).join('\n') +
+      `${p.obs ? '\n' + p.obs : ''}${p._alerta ? '\n⚠️ ' + p._alerta : ''}`;
   }
   let disparando = false;
   async function disparar(opts) {
@@ -544,9 +562,9 @@ module.exports = function montar(ctx) {
       const conferir = [];
       for (const g of grupos) { const a = alertaExame(g); for (let i = 0; i < g.length; i++) { g[i]._rot = g.length > 1 ? ` · arquivo ${i + 1} de ${g.length}` : ''; g[i]._alerta = a ? a.texto : ''; } if (a) conferir.push(`• *${g[0].pet || 'paciente'}* (${g[0].hora || '--:--'}): ${a.texto}${g[0].obs ? '\n  _Obs da recepção: ' + g[0].obs + '_' : ''}`); }
       const cab = `📋 *Pedidos dos exames de hoje · ${diaSemana(h)}, ${ddmm(h)}*\n` +
-        (grupos.length ? grupos.map((g, i) => `${i + 1}. ${g[0].hora || '--:--'} · *${g[0].pet || 'paciente'}*${g[0].tipo ? ' · ' + g[0].tipo : ''} · ${g[0].tutor || g[0].contato_nome || ''}${g.length > 1 ? ' · ' + g.length + ' arquivos' : ''}`).join('\n') : '_Nenhum pedido marcado no CRM para hoje._') +
+        (grupos.length ? grupos.map((g, i) => `${i + 1}. ${g[0].hora || '--:--'} · *${g[0].pet || 'paciente'}* · ${porExtenso(g[0].tipo) || 'exame'} · ${g[0].tutor || g[0].contato_nome || ''}${g.length > 1 ? ' · ' + g.length + ' arquivos' : ''}`).join('\n') : '_Nenhum pedido marcado no CRM para hoje._') +
         (conferir.length ? `\n\n⚠️ *CONFERIR ANTES DO EXAME* (mais de um pedido do mesmo paciente):\n` + conferir.join('\n') : '') +
-        (semPedido.length ? `\n\n⚠️ Na agenda do CFAZ *sem pedido no CRM*:\n` + semPedido.map(i => `• ${i.hora} · ${i.tipo || ''} ${i.titulo || ''}${i.descricao ? ' · ' + i.descricao : ''}`).join('\n') : '') +
+        (semPedido.length ? `\n\n⚠️ Na agenda do CFAZ *sem pedido no CRM*:\n` + semPedido.map(i => `• ${i.hora} - ${porExtenso(i.titulo) || i.tipo || ''}${i.descricao ? ' · ' + i.descricao : ''}`).join('\n') : '') +
         `\n\n_(envio automático do CRM; os arquivos vêm a seguir)_`;
       let r = await evo('POST', `/message/sendText/${chipAtual()}`, { number: grupo, text: cab });
       if (!okEvo(r)) throw new Error('o cabeçalho não saiu: ' + erroEvo(r));
