@@ -1405,7 +1405,8 @@ async function abrirMarcarPedido(msgId, pre) {
     pdCtx = { contatoId: c.id, editId: null, arquivos, sel: sel ? [sel.msg_id] : [], eventoId: s.evento_id || null };
     document.getElementById('pdTitulo').textContent = 'Qual é o pedido do exame?';
     document.getElementById('pdAviso').textContent = s.titulo ? 'Marcação no CFAZ: ' + s.titulo + ' em ' + pdDdmm(s.data_exame) + (s.hora ? ' às ' + s.hora : '') + '. Clique no arquivo que é o pedido do veterinário (pode marcar mais de um).' : 'Clique no arquivo que é o pedido do veterinário (pode marcar mais de um) e confira o dia do exame.';
-    document.getElementById('pdPet').value = s.pet || c.pet_nome || (sel && sel.leitura && sel.leitura.pet) || '';
+    const pdNome = n => { n = String(n || '').trim(); return n && n.split(/\s+/).length <= 2 && n.length <= 30 && !/aguard|verific|taxa|urg[eê]n|exame|pend|anest|^animal$|^pet$|^paciente$/i.test(n) ? n : ''; };   // 19/12: anotação no campo pet não é nome
+    document.getElementById('pdPet').value = pdNome(s.pet) || pdNome(c.pet_nome) || pdNome(sel && sel.leitura && sel.leitura.pet) || '';
     document.getElementById('pdTipo').value = s.tipo || (sel && sel.leitura ? pdTipoDeExames(sel.leitura.exames) : '') || '';
     document.getElementById('pdData').value = s.data_exame || '';
     document.getElementById('pdHora').value = s.hora || '';

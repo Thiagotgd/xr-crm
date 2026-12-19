@@ -256,6 +256,8 @@ module.exports = function montar(ctx) {
       if (ev) eventoId = ev.evento_id;
     }
     const nomeArq = msg.tipo === 'document' && msg.texto && !msg.texto.startsWith('[') ? String(msg.texto).slice(0, 120) : (msg.tipo === 'image' ? 'Foto do pedido' : path.basename(msg.media_path));
+    let pet = String(body.pet || contato.pet_nome || '').trim().slice(0, 80), obs = String(body.obs || '').slice(0, 300);
+    if (pet && !ehNomeDePet(pet)) { obs = (pet + (obs ? ' · ' + obs : '')).slice(0, 300); pet = ehNomeDePet(contato.pet_nome) ? contato.pet_nome : ''; }
     let tipo = String(body.tipo || '').trim().slice(0, 12);
     if (!tipo) {
       const ag = db.prepare('SELECT calendario_id FROM agenda_cfaz WHERE contato_id = ? AND substr(inicio,1,10) = ?').all(contato.id, data);
@@ -265,8 +267,8 @@ module.exports = function montar(ctx) {
     const r = db.prepare(`INSERT INTO pedidos_exame (contato_id, msg_id, media_path, nome_arquivo, pet, tutor, telefone, tipo, data_exame, hora, evento_id, obs, criado_por)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
       contato.id, msg.id, msg.media_path, nomeArq,
-      String(body.pet || contato.pet_nome || '').trim().slice(0, 80), String(body.tutor || contato.nome || '').trim().slice(0, 120), contato.telefone || '',
-      tipo, data, hora, eventoId, String(body.obs || '').slice(0, 300), String(quem || '').slice(0, 60));
+      pet, String(body.tutor || contato.nome || '').trim().slice(0, 120), contato.telefone || '',
+      tipo, data, hora, eventoId, obs, String(quem || '').slice(0, 60));
     db.prepare("UPDATE pedidos_exame SET conferido = 0 WHERE contato_id = ? AND data_exame = ? AND status != 'cancelado' AND id != ?").run(contato.id, data, r.lastInsertRowid);
     proximosCache.em = 0;
     log(`pedido ${r.lastInsertRowid} marcado: ${body.pet || contato.pet_nome || '?'} ${data} ${hora} ${body.tipo || ''} (contato ${contato.id}, msg ${msg.id})`);
@@ -532,16 +534,36 @@ module.exports = function montar(ctx) {
   const intervalo = () => 20000 + Math.floor(Math.random() * 25000);   // 20 a 45 s entre envios (regra da casa)
   // Formato da recepção (como ela manda à mão no grupo): "10:00 - Tomografia + Otoendoscopia", uma linha por marcação do paciente no dia.
   const porExtenso = t => String(t || '').replace(/\bTC\b/g, 'Tomografia').replace(/\bRM\b/g, 'Ressonância').replace(/\bUS\b/g, 'Ultrassom').replace(/\s+/g, ' ').trim();
-  function horarios(p) {
-    const ag = db.prepare('SELECT inicio, titulo, calendario_nome FROM agenda_cfaz WHERE contato_id = ? AND substr(inicio,1,10) = ? ORDER BY inicio').all(p.contato_id, p.data_exame);
+  // 19/12/2026: a recepção usa o campo "pet" do contato como anotação ("VERIFICAR TAXA DE URGENCIA", "Aguardando pre anestésicos")
+  // e às vezes escreve "Animal". Isso não é nome: vai para a observação, e o nome vem do contato ou da marcação do CFAZ.
+  const ehNomeDePet = n => { n = String(n || '').trim(); return !!n && n.split(/\s+/).length <= 2 && n.length <= 30 && !/aguard|verific|taxa|urg[eê]n|exame|pend|anest|^animal$|^pet$|^paciente$|^cliente$|^tutor/i.test(n); };
+  const nomeNaDescricao = d => { const m = String(d || '').trim().match(/^([A-Za-zÀ-ÿ]{2,20})(?:\s*[-·(]|\s*$)/); return m && ehNomeDePet(m[1]) ? m[1] : ''; };
+  function nomeDoPet(p, evLive) {
+    if (ehNomeDePet(p.pet)) return p.pet;
+    const c = db.prepare('SELECT pet_nome FROM contatos WHERE id = ?').get(p.contato_id) || {};
+    if (ehNomeDePet(c.pet_nome)) return c.pet_nome;
+    const d = evLive ? nomeNaDescricao(evLive.descricao) || nomeNaDescricao(evLive.titulo) : '';
+    return d || p.pet || 'paciente';
+  }
+  function horarios(p, live) {
+    let ag = db.prepare('SELECT evento_id, inicio, titulo, calendario_nome FROM agenda_cfaz WHERE contato_id = ? AND substr(inicio,1,10) = ? ORDER BY inicio').all(p.contato_id, p.data_exame);
+    // horário e título ao vivo do CFAZ (a marcação pode ter sido mudada depois que o CRM a criou; 19/12 uma RM mudou de 13:00 p/ 12:30)
+    if (live && live.size) {
+      ag = ag.map(a => { const e = live.get(Number(a.evento_id)); return e ? { ...a, inicio: e.inicio, titulo: e.titulo || a.titulo, mudou: e.inicio !== a.inicio } : a; }).filter(a => !live.has(Number(a.evento_id)) || String(a.inicio).slice(0, 10) === p.data_exame);
+      const ep = p.evento_id ? live.get(Number(p.evento_id)) : null;
+      if (ep && !ag.some(a => Number(a.evento_id) === Number(p.evento_id)) && String(ep.inicio).slice(0, 10) === p.data_exame) ag.push({ evento_id: p.evento_id, inicio: ep.inicio, titulo: ep.titulo });
+      ag.sort((a, b) => String(a.inicio).localeCompare(String(b.inicio)));
+    }
     // "TC + ECG" às 09:00 já inclui o "ECG" às 09:00 da agenda dos cardiologistas: não repete
     const unicos = ag.filter((a, i) => !ag.some((b, j) => j !== i && b.inicio === a.inicio && norm(b.titulo) !== norm(a.titulo) && norm(b.titulo).includes(norm(a.titulo))));
     const linhas = unicos.map(a => `${String(a.inicio).slice(11, 16)} - ${porExtenso(a.titulo) || porExtenso(a.calendario_nome) || 'Exame'}`);
     return linhas.length ? linhas : [`${p.hora || '--:--'} - ${porExtenso(p.tipo) || 'Exame'}`];
   }
-  function legenda(p, i, n) {
-    return `*${p.pet || 'paciente'}* · ${p.tutor || p.contato_nome || '—'} (${i}/${n})${p._rot ? ' ·' + p._rot.replace(' · ', ' ') : ''}\n` + horarios(p).join('\n') +
-      `${p.obs ? '\n' + p.obs : ''}${p._alerta ? '\n⚠️ ' + p._alerta : ''}`;
+  function legenda(p, i, n, live) {
+    const nome = nomeDoPet(p, p.evento_id && live ? live.get(Number(p.evento_id)) : null);
+    const nota = p.pet && nome !== p.pet && !ehNomeDePet(p.pet) && !String(p.obs || '').includes(p.pet) ? p.pet : '';   // a "anotação" que estava no lugar do nome
+    return `*${nome}* · ${p.tutor || p.contato_nome || '—'} (${i}/${n})${p._rot ? ' ·' + p._rot.replace(' · ', ' ') : ''}\n` + horarios(p, live).join('\n') +
+      `${nota ? '\n' + nota : ''}${p.obs ? '\n' + p.obs : ''}${p._alerta ? '\n⚠️ ' + p._alerta : ''}`;
   }
   let disparando = false;
   async function disparar(opts) {
@@ -557,12 +579,15 @@ module.exports = function montar(ctx) {
     if (!pedidos.length && !semPedido.length) { if (!opts.manual) cfgSet('ultimo_disparo_dia', h); return { ok: true, nada: true, mensagem: 'Hoje não há exame de TC/RM na agenda nem pedido marcado.' }; }
     disparando = true;
     const enviados = [], erros = [];
+    let live = new Map();
+    try { for (const e of await cfazEventos()) live.set(Number(e.id), { inicio: String(e.start_date || '').slice(0, 16).replace('T', ' '), titulo: String(e.title || '').trim(), descricao: [e.description, e.comment].map(x => String(x || '').trim()).filter(Boolean).join(' · ') }); } catch (e) { erro('agenda ao vivo p/ a legenda:', e.message); }
     try {
+      for (const p of pedidos) { p._nome = nomeDoPet(p, p.evento_id ? live.get(Number(p.evento_id)) : null); }
       const grupos = []; for (const p of pedidos) { let g = grupos.find(x => chaveExame(x[0]) === chaveExame(p)); if (!g) grupos.push(g = []); g.push(p); }
       const conferir = [];
-      for (const g of grupos) { const a = alertaExame(g); for (let i = 0; i < g.length; i++) { g[i]._rot = g.length > 1 ? ` · arquivo ${i + 1} de ${g.length}` : ''; g[i]._alerta = a ? a.texto : ''; } if (a) conferir.push(`• *${g[0].pet || 'paciente'}* (${g[0].hora || '--:--'}): ${a.texto}${g[0].obs ? '\n  _Obs da recepção: ' + g[0].obs + '_' : ''}`); }
+      for (const g of grupos) { const a = alertaExame(g); for (let i = 0; i < g.length; i++) { g[i]._rot = g.length > 1 ? ` · arquivo ${i + 1} de ${g.length}` : ''; g[i]._alerta = a ? a.texto : ''; } if (a) conferir.push(`• *${g[0]._nome}* (${g[0].hora || '--:--'}): ${a.texto}${g[0].obs ? '\n  _Obs da recepção: ' + g[0].obs + '_' : ''}`); }
       const cab = `📋 *Pedidos dos exames de hoje · ${diaSemana(h)}, ${ddmm(h)}*\n` +
-        (grupos.length ? grupos.map((g, i) => `${i + 1}. ${g[0].hora || '--:--'} · *${g[0].pet || 'paciente'}* · ${porExtenso(g[0].tipo) || 'exame'} · ${g[0].tutor || g[0].contato_nome || ''}${g.length > 1 ? ' · ' + g.length + ' arquivos' : ''}`).join('\n') : '_Nenhum pedido marcado no CRM para hoje._') +
+        (grupos.length ? grupos.map((g, i) => `${i + 1}. ${g[0].hora || '--:--'} · *${g[0]._nome}* · ${porExtenso(g[0].tipo) || 'exame'} · ${g[0].tutor || g[0].contato_nome || ''}${g.length > 1 ? ' · ' + g.length + ' arquivos' : ''}`).join('\n') : '_Nenhum pedido marcado no CRM para hoje._') +
         (conferir.length ? `\n\n⚠️ *CONFERIR ANTES DO EXAME* (mais de um pedido do mesmo paciente):\n` + conferir.join('\n') : '') +
         (semPedido.length ? `\n\n⚠️ Na agenda do CFAZ *sem pedido no CRM*:\n` + semPedido.map(i => `• ${i.hora} - ${porExtenso(i.titulo) || i.tipo || ''}${i.descricao ? ' · ' + i.descricao : ''}`).join('\n') : '') +
         `\n\n_(envio automático do CRM; os arquivos vêm a seguir)_`;
@@ -574,12 +599,12 @@ module.exports = function montar(ctx) {
         try {
           const buf = fs.readFileSync(path.join(MEDIA_DIR, p.media_path));
           const ehPdf = p.eh_pdf;
-          const nomeArq = ('Pedido - ' + (p.pet || 'exame') + ' - ' + ddmm(h).replace('/', '-')).normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^A-Za-z0-9._ -]/g, '_') + extDe(p.media_path);
-          const corpo = { number: grupo, mediatype: ehPdf ? 'document' : 'image', mimetype: mimeDe(p.media_path), fileName: nomeArq, caption: legenda(p, i + 1, pedidos.length), media: buf.toString('base64') };
+          const nomeArq = ('Pedido - ' + (p._nome || 'exame') + ' - ' + ddmm(h).replace('/', '-')).normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^A-Za-z0-9._ -]/g, '_') + extDe(p.media_path);
+          const corpo = { number: grupo, mediatype: ehPdf ? 'document' : 'image', mimetype: mimeDe(p.media_path), fileName: nomeArq, caption: legenda(p, i + 1, pedidos.length, live), media: buf.toString('base64') };
           r = await evo('POST', `/message/sendMedia/${chipAtual()}`, corpo);
           if (!okEvo(r)) throw new Error(erroEvo(r));
           db.prepare('UPDATE pedidos_exame SET enviado_grupo_em = ? WHERE id = ?').run(agoraStr(), p.id);
-          enviados.push(p.pet || '#' + p.id);
+          enviados.push(p._nome || '#' + p.id);
         } catch (e) { erros.push((p.pet || '#' + p.id) + ': ' + e.message); erro(`disparo do pedido ${p.id}:`, e.message); }
       }
       if (!opts.manual) cfgSet('ultimo_disparo_dia', h);
